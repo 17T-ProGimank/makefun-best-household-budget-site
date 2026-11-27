@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>The Family Ledger — Household Budget</title>
-<meta name="description" content="The Family Ledger: a household budget notebook. Track income, spending, bills, savings goals and a 50/30/20 plan for a November 2026 example household.">
+<meta name="description" content="The Family Ledger — a household budget site for the Alvarez family: track income and spending, budgets, bills, savings goals, and pay off debt.">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -12,12 +12,10 @@
   <div class="wrap header-inner">
     <div class="brand">
       <span class="brand-mark" aria-hidden="true">FL</span>
-      <span class="brand-text">
-        <strong>The Family Ledger</strong>
-        <span class="tagline">Every dollar has a job.</span>
-      </span>
+      <span class="brand-text">The Family Ledger</span>
     </div>
-    <nav class="site-nav" aria-label="Sections">
+    <p class="tagline">Every dollar has a job.</p>
+    <nav class="site-nav" aria-label="Main navigation">
       <a class="nav-link" href="#/" data-route="">Dashboard</a>
       <a class="nav-link" href="#/transactions" data-route="transactions">Transactions</a>
       <a class="nav-link" href="#/budgets" data-route="budgets">Budgets</a>
@@ -25,14 +23,14 @@
       <a class="nav-link" href="#/goals" data-route="goals">Goals</a>
       <a class="nav-link" href="#/reports" data-route="reports">Reports</a>
       <a class="nav-link" href="#/planner" data-route="planner">Planner</a>
+      <a class="nav-link" href="#/debts" data-route="debts">Debt Planner</a>
     </nav>
   </div>
 </header>
 <main id="app" class="wrap" aria-live="polite"></main>
 <footer class="site-footer">
   <div class="wrap">
-    <p><strong>The Family Ledger</strong> — a household budget notebook. Figures are a November 2026 example household.</p>
-    <p class="foot-note">Methodology: income, spending, bills and goals are a worked example for one household in November 2026. All totals are computed live from the ledger — add, edit or delete a transaction and every page updates. See the Reports page for the full method.</p>
+    <p class="foot-note">All figures are an example for November 2026 for the Alvarez family — income $4,850, spending $3,294, saved $1,556. The debt planner's seeded debts are illustrative examples only and are not part of the November ledger totals. See methodology.md in the repository for the worked calculations.</p>
   </div>
 </footer>
 <script type="module" src="main.js"></script>

@@ -1,202 +1,334 @@
-// store.js — state + localStorage for The Family Ledger.
-//
-// State shape:
-//   {
-//     transactions: [...],                 // full ledger (seeded from data.js)
-//     budgets: { housing: 1400, ... },     // per-category monthly budget, editable
-//     paidBills: { 'b03|2026-11': true },  // paid flags keyed by bill + month
-//     goalExtra: { g01: 150, ... },        // extra contributions added on top of seed `saved`
-//     month: '2026-11',                   // the month currently on screen
-//   }
-//
-// Convention: every mutating function takes the current state, returns a
-// NEW state object (copies are shallow, with fresh copies of the piece
-// that changed), and saves the new state to localStorage before returning
-// it. Callers keep the returned state and re-render from it. Nothing in
-// here touches the DOM.
-//
-// Storage key: 'family-ledger-v1'. On first run the seed from data.js is
-// used and immediately saved, so a later visit finds the same ledger.
+import { CATEGORIES, TRANSACTIONS, BILLS, GOALS, DEBTS, CURRENT_MONTH } from './data.js';
 
-import {
-  CATEGORIES,
-  TRANSACTIONS,
-  BILLS,
-  GOALS,
-  CURRENT_MONTH,
-} from './data.js';
+export { BILLS, GOALS };
 
 export const STORAGE_KEY = 'family-ledger-v1';
 
-// Build the fresh seed state from data.js. `budgets` starts as a copy of
-// the category budgets so edits never mutate the seed constants.
+function getStorage() {
+  try {
+    if (typeof globalThis !== 'undefined' && globalThis.localStorage) return globalThis.localStorage;
+  } catch (_e) {
+    return null;
+  }
+  return null;
+}
+
+function clone(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function isPlainObject(v) {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+function validTransaction(tx) {
+  return (
+    isPlainObject(tx) &&
+    typeof tx.date === 'string' &&
+    (tx.type === 'income' || tx.type === 'expense') &&
+    typeof tx.category === 'string' &&
+    tx.category.length > 0 &&
+    typeof tx.amount === 'number' &&
+    Number.isFinite(tx.amount)
+  );
+}
+
+function validDebt(d) {
+  return (
+    isPlainObject(d) &&
+    typeof d.name === 'string' &&
+    d.name.length > 0 &&
+    typeof d.balance === 'number' &&
+    Number.isFinite(d.balance) &&
+    d.balance >= 0 &&
+    typeof d.apr === 'number' &&
+    Number.isFinite(d.apr) &&
+    d.apr >= 0 &&
+    typeof d.minimum === 'number' &&
+    Number.isFinite(d.minimum) &&
+    d.minimum >= 0
+  );
+}
+
 export function seedState() {
   const budgets = {};
   for (const cat of CATEGORIES) budgets[cat.id] = cat.budget;
   return {
-    transactions: TRANSACTIONS.map((tx) => ({ ...tx })),
+    transactions: clone(TRANSACTIONS),
     budgets,
     paidBills: {},
     goalExtra: {},
+    debts: clone(DEBTS),
     month: CURRENT_MONTH,
   };
 }
 
-// Read the saved state, or seed + save a fresh one on first run.
-// A stored value that fails to parse (or is missing pieces) falls back
-// to the seed, merged with whatever valid pieces were stored.
 export function loadState() {
   const seed = seedState();
+  const storage = getStorage();
+  if (!storage) return seed;
+  let raw = null;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      saveState(seed);
-      return seed;
-    }
-    const stored = JSON.parse(raw);
-    if (!stored || typeof stored !== 'object') return seed;
-    return {
-      transactions: Array.isArray(stored.transactions) && stored.transactions.length
-        ? stored.transactions
-        : seed.transactions,
-      budgets: { ...seed.budgets, ...(stored.budgets || {}) },
-      paidBills: stored.paidBills || {},
-      goalExtra: stored.goalExtra || {},
-      month: typeof stored.month === 'string' ? stored.month : seed.month,
-    };
-  } catch (err) {
+    raw = storage.getItem(STORAGE_KEY);
+  } catch (_e) {
     return seed;
   }
-}
-
-// Persist the state. Returns the state unchanged so it can be chained.
-export function saveState(state) {
+  if (!raw) {
+    saveState(seed);
+    return seed;
+  }
+  let parsed = null;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch (err) {
-    // Storage full or unavailable (private mode): the in-memory state
-    // still works for the session, it just will not survive a reload.
+    parsed = JSON.parse(raw);
+  } catch (_e) {
+    saveState(seed);
+    return seed;
+  }
+  if (!isPlainObject(parsed)) {
+    saveState(seed);
+    return seed;
+  }
+  const state = seed;
+  if (Array.isArray(parsed.transactions) && parsed.transactions.length > 0 && parsed.transactions.every(validTransaction)) {
+    state.transactions = clone(parsed.transactions);
+  }
+  if (isPlainObject(parsed.budgets)) {
+    for (const cat of CATEGORIES) {
+      const v = parsed.budgets[cat.id];
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) state.budgets[cat.id] = Math.round(v);
+    }
+  }
+  if (isPlainObject(parsed.paidBills)) {
+    state.paidBills = clone(parsed.paidBills);
+  }
+  if (isPlainObject(parsed.goalExtra)) {
+    const extra = {};
+    for (const [k, v] of Object.entries(parsed.goalExtra)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) extra[k] = v;
+    }
+    state.goalExtra = extra;
+  }
+  if (Array.isArray(parsed.debts) && parsed.debts.every(validDebt)) {
+    state.debts = clone(parsed.debts);
+  }
+  if (typeof parsed.month === 'string' && /^\d{4}-\d{2}$/.test(parsed.month)) {
+    state.month = parsed.month;
   }
   return state;
 }
 
-// Next free transaction id: 't' + zero-padded number above the highest
-// numeric id already in the ledger (t001/t002 are income, e001.. are
-// expenses, so the counter runs over every id's digits).
+export function saveState(state) {
+  const storage = getStorage();
+  if (storage) {
+    try {
+      storage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch (_e) {
+      // Storage full / unavailable: state is still returned unchanged.
+    }
+  }
+  return state;
+}
+
 export function nextTransactionId(state) {
   let max = 0;
-  for (const tx of state.transactions) {
-    const n = Number(String(tx.id).replace(/\D/g, ''));
-    if (n > max) max = n;
+  for (const tx of state.transactions || []) {
+    if (!tx || typeof tx.id !== 'string') continue;
+    if (!tx.id.startsWith('e')) continue;
+    const n = parseInt(tx.id.slice(1), 10);
+    if (Number.isFinite(n) && n > max) max = n;
+  }
+  return 'e' + String(max + 1).padStart(3, '0');
+}
+
+function nextIncomeId(state) {
+  let max = 0;
+  for (const tx of state.transactions || []) {
+    if (!tx || typeof tx.id !== 'string') continue;
+    if (!tx.id.startsWith('t')) continue;
+    const n = parseInt(tx.id.slice(1), 10);
+    if (Number.isFinite(n) && n > max) max = n;
   }
   return 't' + String(max + 1).padStart(3, '0');
 }
 
-// Add a transaction. `tx` needs date, type, category, merchant and
-// amount; note is optional and id is assigned here. Returns new state.
+function nextDebtId(state) {
+  let max = 0;
+  for (const d of state.debts || []) {
+    if (!d || typeof d.id !== 'string') continue;
+    const n = parseInt(d.id.replace(/^\D+/, ''), 10);
+    if (Number.isFinite(n) && n > max) max = n;
+  }
+  return 'd' + String(max + 1).padStart(2, '0');
+}
+
 export function addTransaction(state, tx) {
-  const clean = {
-    id: nextTransactionId(state),
-    date: String(tx.date),
-    type: tx.type === 'income' ? 'income' : 'expense',
-    category: String(tx.category),
-    merchant: String(tx.merchant || '').trim() || 'Untitled',
-    note: String(tx.note || '').trim(),
-    amount: Math.round((Number(tx.amount) || 0) * 100) / 100,
-  };
-  const next = { ...state, transactions: [...state.transactions, clean] };
+  const next = clone(state);
+  const row = clone(tx || {});
+  if (!row.id) {
+    row.id = row.type === 'income' ? nextIncomeId(state) : nextTransactionId(state);
+  }
+  if (typeof row.amount === 'string') row.amount = Number(row.amount);
+  next.transactions = [...next.transactions, row];
   return saveState(next);
 }
 
-// Change one transaction's fields (amount, date, merchant, note,
-// category, type). Unknown ids leave the state untouched.
 export function updateTransaction(state, id, patch) {
-  const next = {
-    ...state,
-    transactions: state.transactions.map((tx) => {
-      if (tx.id !== id) return tx;
-      const merged = { ...tx, ...patch };
-      if (patch.amount !== undefined) {
-        merged.amount = Math.round((Number(patch.amount) || 0) * 100) / 100;
-      }
-      return merged;
-    }),
-  };
+  const next = clone(state);
+  next.transactions = next.transactions.map((tx) => (tx.id === id ? { ...tx, ...clone(patch || {}), id } : tx));
   return saveState(next);
 }
 
-// Remove a transaction by id. Unknown ids leave the state untouched.
 export function deleteTransaction(state, id) {
-  const next = {
-    ...state,
-    transactions: state.transactions.filter((tx) => tx.id !== id),
-  };
+  const next = clone(state);
+  next.transactions = next.transactions.filter((tx) => tx.id !== id);
   return saveState(next);
 }
 
-// Set one category's monthly budget (whole dollars, never below 0).
-// Unknown category ids leave the state untouched.
 export function setBudget(state, categoryId, amount) {
-  if (!(categoryId in state.budgets)) return state;
-  const next = {
-    ...state,
-    budgets: {
-      ...state.budgets,
-      [categoryId]: Math.max(0, Math.round(Number(amount) || 0)),
-    },
-  };
+  const next = clone(state);
+  const v = Math.max(0, Math.round(Number(amount) || 0));
+  next.budgets = { ...next.budgets, [categoryId]: v };
   return saveState(next);
 }
 
-// Mark a bill paid (or unpaid) for a given month. `monthKey` is
-// 'YYYY-MM'. The paid set is keyed 'billId|YYYY-MM' so each month's
-// flags stay independent.
 export function toggleBillPaid(state, billId, monthKey) {
+  const next = clone(state);
   const key = billId + '|' + monthKey;
-  const paidBills = { ...state.paidBills };
-  if (paidBills[key]) delete paidBills[key];
-  else paidBills[key] = true;
-  return saveState({ ...state, paidBills });
+  if (next.paidBills[key]) delete next.paidBills[key];
+  else next.paidBills[key] = true;
+  return saveState(next);
 }
 
-// True when the bill is marked paid for that month.
 export function isBillPaid(state, billId, monthKey) {
-  return !!(state.paidBills && state.paidBills[billId + '|' + monthKey]);
+  return Boolean(state.paidBills && state.paidBills[billId + '|' + monthKey]);
 }
 
-// Add a contribution to a savings goal (dollars, must be positive).
-// Stored as extra on top of the seed `saved` in data.js, so the seed
-// figures in methodology.md stay reproducible.
 export function addContribution(state, goalId, amount) {
-  const value = Math.round((Number(amount) || 0) * 100) / 100;
-  if (value <= 0) return state;
-  const goalExtra = { ...state.goalExtra };
-  goalExtra[goalId] = Math.round(((goalExtra[goalId] || 0) + value) * 100) / 100;
-  return saveState({ ...state, goalExtra });
+  const v = Number(amount) || 0;
+  if (v <= 0) return state;
+  const next = clone(state);
+  next.goalExtra = { ...next.goalExtra };
+  next.goalExtra[goalId] = Math.round(((Number(next.goalExtra[goalId]) || 0) + v) * 100) / 100;
+  return saveState(next);
 }
 
-// Current saved balance for a goal: seed saved + any contributions.
 export function goalSaved(state, goal) {
-  return Math.round(((goal.saved || 0) + (state.goalExtra[goal.id] || 0)) * 100) / 100;
+  const extra = (state.goalExtra && Number(state.goalExtra[goal.id])) || 0;
+  return Math.round(((Number(goal.saved) || 0) + extra) * 100) / 100;
 }
 
-// Switch the on-screen month (e.g. '2026-10'). The ledger keeps every
-// month's transactions, so switching only changes what is displayed.
 export function setMonth(state, monthKey) {
-  return saveState({ ...state, month: monthKey });
+  const next = clone(state);
+  next.month = monthKey;
+  return saveState(next);
 }
 
-// Wipe all local edits and go back to the seed data. Returns the fresh
-// seed state (and saves it, so the wipe survives a reload).
 export function resetState() {
   const seed = seedState();
   return saveState(seed);
 }
 
-// Helpers the views need but that do not belong in calc.js because they
-// are about the stored state, not pure math.
 export function monthKeyOf(dateStr) {
-  return String(dateStr).slice(0, 7);
+  if (typeof dateStr === 'string' && /^\d{4}-\d{2}/.test(dateStr)) return dateStr.slice(0, 7);
+  return CURRENT_MONTH;
 }
 
-export { BILLS, GOALS };
+export function addDebt(state, debt) {
+  const next = clone(state);
+  const row = clone(debt || {});
+  if (!row.id) row.id = nextDebtId(state);
+  row.name = String(row.name || 'Debt');
+  row.balance = Math.max(0, Number(row.balance) || 0);
+  row.apr = Math.max(0, Number(row.apr) || 0);
+  row.minimum = Math.max(0, Number(row.minimum) || 0);
+  next.debts = [...(next.debts || []), row];
+  return saveState(next);
+}
+
+export function updateDebt(state, id, patch) {
+  const next = clone(state);
+  next.debts = (next.debts || []).map((d) => {
+    if (d.id !== id) return d;
+    const merged = { ...d, ...clone(patch || {}), id };
+    if (merged.balance !== undefined) merged.balance = Math.max(0, Number(merged.balance) || 0);
+    if (merged.apr !== undefined) merged.apr = Math.max(0, Number(merged.apr) || 0);
+    if (merged.minimum !== undefined) merged.minimum = Math.max(0, Number(merged.minimum) || 0);
+    return merged;
+  });
+  return saveState(next);
+}
+
+export function deleteDebt(state, id) {
+  const next = clone(state);
+  next.debts = (next.debts || []).filter((d) => d.id !== id);
+  return saveState(next);
+}
+
+export function exportLedger(state) {
+  return JSON.stringify(
+    {
+      version: 2,
+      exportedAt: new Date().toISOString(),
+      transactions: state.transactions,
+      budgets: state.budgets,
+      paidBills: state.paidBills,
+      goalExtra: state.goalExtra,
+      debts: state.debts,
+      month: state.month,
+    },
+    null,
+    2,
+  );
+}
+
+export function importLedger(jsonText) {
+  try {
+    let parsed;
+    try {
+      parsed = JSON.parse(jsonText);
+    } catch (_e) {
+      return { ok: false, error: 'Not valid JSON.' };
+    }
+    if (!isPlainObject(parsed)) return { ok: false, error: 'Ledger must be a JSON object.' };
+    if (!Array.isArray(parsed.transactions)) return { ok: false, error: 'Ledger is missing a transactions array.' };
+    for (const tx of parsed.transactions) {
+      if (!validTransaction(tx)) {
+        return { ok: false, error: 'A transaction is missing date, type, category or a numeric amount.' };
+      }
+    }
+    if (parsed.budgets !== undefined && !isPlainObject(parsed.budgets)) {
+      return { ok: false, error: 'Budgets must be an object.' };
+    }
+    if (parsed.debts !== undefined) {
+      if (!Array.isArray(parsed.debts)) return { ok: false, error: 'Debts must be an array.' };
+      for (const d of parsed.debts) {
+        if (!validDebt(d)) {
+          return { ok: false, error: 'A debt is missing a name or a numeric balance, APR or minimum (all >= 0).' };
+        }
+      }
+    }
+    const seed = seedState();
+    const state = seed;
+    state.transactions = clone(parsed.transactions);
+    if (isPlainObject(parsed.budgets)) {
+      for (const cat of CATEGORIES) {
+        const v = parsed.budgets[cat.id];
+        if (typeof v === 'number' && Number.isFinite(v) && v >= 0) state.budgets[cat.id] = Math.round(v);
+      }
+    }
+    if (isPlainObject(parsed.paidBills)) state.paidBills = clone(parsed.paidBills);
+    if (isPlainObject(parsed.goalExtra)) {
+      const extra = {};
+      for (const [k, v] of Object.entries(parsed.goalExtra)) {
+        if (typeof v === 'number' && Number.isFinite(v) && v > 0) extra[k] = v;
+      }
+      state.goalExtra = extra;
+    }
+    if (Array.isArray(parsed.debts) && parsed.debts.length > 0) state.debts = clone(parsed.debts);
+    if (typeof parsed.month === 'string' && /^\d{4}-\d{2}$/.test(parsed.month)) state.month = parsed.month;
+    saveState(state);
+    return { ok: true, state };
+  } catch (e) {
+    return { ok: false, error: 'Could not import ledger: ' + (e && e.message ? e.message : 'unknown error') };
+  }
+}

@@ -1,200 +1,274 @@
-// calc.js — pure money math for The Family Ledger.
-// No imports, no I/O, no DOM: every function takes plain data in and
-// returns plain data out, so results are trivially testable and the
-// methodology document can reproduce each number by hand.
-//
-// Money is handled in whole dollars throughout the seed data, but the
-// functions round to cents where a division can produce fractions.
-
 function round2(n) {
-  return Math.round(n * 100) / 100;
+  const v = Math.round((Number(n) || 0) * 100) / 100;
+  return v === 0 ? 0 : v;
 }
 
-function isMonth(tx, month) {
-  return typeof tx.date === 'string' && tx.date.slice(0, 7) === month;
+function addMonthsToBase(monthsToAdd) {
+  // Base is Nov 2026 (CURRENT_MONTH); monthsToAdd is a whole count.
+  const baseYear = 2026;
+  const baseMonth = 11;
+  const total = (baseYear * 12 + (baseMonth - 1)) + monthsToAdd;
+  const year = Math.floor(total / 12);
+  const month = (total % 12) + 1;
+  return String(year) + '-' + String(month).padStart(2, '0');
 }
 
-// Sum the amounts of the given transactions. When `type` is given
-// ('income' or 'expense') only transactions of that type are counted;
-// otherwise every transaction in the list is summed.
+function monthsBetweenInclusive(fromKey, toKey) {
+  const fp = String(fromKey).split('-').map(Number);
+  const tp = String(toKey).split('-').map(Number);
+  return (tp[0] - fp[0]) * 12 + (tp[1] - fp[1]) + 1;
+}
+
 export function sumTransactions(list, type) {
+  if (!Array.isArray(list)) return 0;
   let total = 0;
-  for (const tx of list || []) {
+  for (const tx of list) {
+    if (!tx) continue;
     if (type && tx.type !== type) continue;
     total += Number(tx.amount) || 0;
   }
   return round2(total);
 }
 
-// Totals for one month (month is 'YYYY-MM').
-// Returns { income, spending, saved, rate } where rate is the savings
-// rate as a fraction of income (0.32 = 32%), 0 when income is 0.
 export function monthTotals(transactions, month) {
-  const monthTx = (transactions || []).filter((tx) => isMonth(tx, month));
-  const income = sumTransactions(monthTx, 'income');
-  const spending = sumTransactions(monthTx, 'expense');
+  const list = Array.isArray(transactions) ? transactions : [];
+  const inMonth = list.filter((tx) => tx && typeof tx.date === 'string' && tx.date.startsWith(month));
+  const income = sumTransactions(inMonth, 'income');
+  const spending = sumTransactions(inMonth, 'expense');
   const saved = round2(income - spending);
-  const rate = income > 0 ? round2(saved / income) : 0;
+  const rate = income === 0 ? 0 : round2(saved / income);
   return { income, spending, saved, rate };
 }
 
-// Actual spend per category for one month.
-// Returns a plain object: { housing: 1350, groceries: 544, ... }.
-// Categories with no spending in the month are absent.
 export function categorySpend(transactions, month) {
-  const spent = {};
-  for (const tx of transactions || []) {
-    if (tx.type !== 'expense' || !isMonth(tx, month)) continue;
-    spent[tx.category] = round2((spent[tx.category] || 0) + (Number(tx.amount) || 0));
+  const out = {};
+  const list = Array.isArray(transactions) ? transactions : [];
+  for (const tx of list) {
+    if (!tx || tx.type !== 'expense') continue;
+    if (month && typeof tx.date === 'string' && !tx.date.startsWith(month)) continue;
+    if (!tx.category) continue;
+    out[tx.category] = round2((out[tx.category] || 0) + (Number(tx.amount) || 0));
   }
-  return spent;
+  for (const key of Object.keys(out)) {
+    if (out[key] === 0) delete out[key];
+  }
+  return out;
 }
 
-// Compare each category's budget against what was actually spent.
-// `spentByCat` is the object returned by categorySpend.
-// Returns one row per category, in the order given:
-// { id, name, budget, spent, remaining, pct, over }
-// pct is spent/budget as a fraction (1.03 = 103%); over is true when
-// spent is above budget.
 export function budgetStatus(categories, spentByCat) {
+  const spent = spentByCat || {};
   return (categories || []).map((cat) => {
-    const spent = round2(spentByCat[cat.id] || 0);
+    const s = round2(Number(spent[cat.id]) || 0);
     const budget = Number(cat.budget) || 0;
+    const remaining = round2(budget - s);
+    const pct = budget === 0 ? 0 : round2(s / budget);
     return {
       id: cat.id,
       name: cat.name,
       budget,
-      spent,
-      remaining: round2(budget - spent),
-      pct: budget > 0 ? round2(spent / budget) : 0,
-      over: spent > budget,
+      spent: s,
+      remaining,
+      pct,
+      over: s > budget,
     };
   });
 }
 
-// Which bills are coming up soon, and when.
-// `paidSet` is an object like { 'b03|2026-11': true }.
-// `fromDate` is a Date (or ISO string) to count from; `days` is the
-// look-ahead window. A bill due within the window is listed once, with
-// its calendar date in the month of `fromDate` (or the next month when
-// its due day already passed this month). The list is sorted by due
-// date and each entry is { bill, dueDate: 'YYYY-MM-DD', daysAway, paid }.
 export function billsDueNext(bills, paidSet, fromDate, days) {
-  const from = fromDate instanceof Date ? fromDate : new Date(fromDate);
-  const fromDay = new Date(from.getFullYear(), from.getMonth(), from.getDate());
-  const end = new Date(fromDay);
-  end.setDate(end.getDate() + (days || 30));
-  const upcoming = [];
+  const paid = paidSet || {};
+  const windowDays = Number(days) || 0;
+  let fromParts;
+  if (fromDate instanceof Date) {
+    fromParts = [fromDate.getUTCFullYear(), fromDate.getUTCMonth() + 1, fromDate.getUTCDate()];
+  } else if (typeof fromDate === 'string') {
+    fromParts = fromDate.split('-').map(Number);
+  } else {
+    const now = new Date();
+    fromParts = [now.getUTCFullYear(), now.getUTCMonth() + 1, now.getUTCDate()];
+  }
+  const fromYear = fromParts[0];
+  const fromMonth = fromParts[1];
+  const fromDay = fromParts[2] || 1;
+  const fromMs = Date.UTC(fromYear, fromMonth - 1, fromDay);
 
+  function dueDateFor(year, month, dueDay) {
+    const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const day = Math.min(dueDay, lastDay);
+    return { year, month, day, ms: Date.UTC(year, month - 1, day) };
+  }
+
+  const out = [];
   for (const bill of bills || []) {
-    // First candidate: this month. If it already passed, try next month.
-    let due = new Date(from.getFullYear(), from.getMonth(), bill.dueDay);
-    if (due < fromDay) due = new Date(from.getFullYear(), from.getMonth() + 1, bill.dueDay);
-    if (due < fromDay || due > end) continue;
-    const monthKey = due.getFullYear() + '-' + String(due.getMonth() + 1).padStart(2, '0');
-    const daysAway = Math.round((due - fromDay) / 86400000);
-    upcoming.push({
+    if (!bill) continue;
+    let due = dueDateFor(fromYear, fromMonth, Number(bill.dueDay) || 1);
+    if (due.ms < fromMs) {
+      let y = fromYear;
+      let m = fromMonth + 1;
+      if (m > 12) { m = 1; y += 1; }
+      due = dueDateFor(y, m, Number(bill.dueDay) || 1);
+    }
+    const daysAway = Math.round((due.ms - fromMs) / 86400000);
+    if (daysAway < 0 || daysAway > windowDays) continue;
+    const dueDate = String(due.year) + '-' + String(due.month).padStart(2, '0') + '-' + String(due.day).padStart(2, '0');
+    const monthKey = String(due.year) + '-' + String(due.month).padStart(2, '0');
+    out.push({
       bill,
-      dueDate: due.getFullYear() + '-' + String(due.getMonth() + 1).padStart(2, '0') + '-' + String(due.getDate()).padStart(2, '0'),
+      dueDate,
       daysAway,
-      paid: !!(paidSet && paidSet[bill.id + '|' + monthKey]),
+      paid: Boolean(paid[bill.id + '|' + monthKey]),
     });
   }
-
-  upcoming.sort((a, b) => (a.dueDate < b.dueDate ? -1 : a.dueDate > b.dueDate ? 1 : 0));
-  return upcoming;
+  out.sort((a, b) => (a.dueDate < b.dueDate ? -1 : a.dueDate > b.dueDate ? 1 : 0));
+  return out;
 }
 
-// Project when a savings goal finishes at its current monthly pace.
-// `goal` is { target, saved, monthly, targetDate }.
-// Returns { remaining, monthsLeft, projectedDate: 'YYYY-MM',
-//   onTrack, monthlyNeeded } where onTrack compares the projected
-// finish against the goal's targetDate, and monthlyNeeded is what the
-// household would have to save each month to hit the target on time
-// (0 when the goal is already funded or the target date has passed).
-// The projection starts from the current month (2026-11) and counts
-// whole months forward; monthsLeft is at least 1 for an unfinished goal.
+export function monthsToGoal(target, saved, monthly) {
+  const t = Number(target) || 0;
+  const s = Number(saved) || 0;
+  const m = Number(monthly) || 0;
+  const remaining = t - s;
+  if (remaining <= 0) return 0;
+  if (m <= 0) return null;
+  return Math.ceil(remaining / m);
+}
+
 export function goalProjection(goal) {
-  const remaining = round2(Math.max(0, goal.target - goal.saved));
-  if (remaining <= 0) {
+  const target = Number(goal.target) || 0;
+  const saved = Number(goal.saved) || 0;
+  const monthly = Number(goal.monthly) || 0;
+  const targetDate = goal.targetDate || '';
+  const remaining = round2(Math.max(0, target - saved));
+  if (remaining === 0) {
     return { remaining: 0, monthsLeft: 0, projectedDate: '2026-11', onTrack: true, monthlyNeeded: 0 };
   }
-  const monthly = Number(goal.monthly) || 0;
   if (monthly <= 0) {
-    // No monthly contribution set: no finish date can be projected.
-    // monthlyNeeded still tells the household what the target date demands.
-    const base = new Date(2026, 10, 1); // November 2026
-    const target = new Date(Number(goal.targetDate.slice(0, 4)), Number(goal.targetDate.slice(5, 7)) - 1, 1);
-    const monthsToTarget = (target.getFullYear() - base.getFullYear()) * 12 + (target.getMonth() - base.getMonth()) + 1;
-    return {
-      remaining,
-      monthsLeft: null,
-      projectedDate: null,
-      onTrack: false,
-      monthlyNeeded: monthsToTarget > 0 ? round2(remaining / monthsToTarget) : remaining,
-    };
+    let monthlyNeeded = 0;
+    if (targetDate) {
+      const monthsToTarget = monthsBetweenInclusive('2026-11', targetDate);
+      monthlyNeeded = monthsToTarget > 0 ? round2(remaining / monthsToTarget) : remaining;
+    }
+    return { remaining, monthsLeft: null, projectedDate: null, onTrack: false, monthlyNeeded };
   }
   const monthsLeft = Math.ceil(remaining / monthly);
-  // Projected finish: monthsLeft months after November 2026.
-  const base = new Date(2026, 10, 1); // November 2026
-  const finish = new Date(base.getFullYear(), base.getMonth() + monthsLeft, 1);
-  const projectedDate = finish.getFullYear() + '-' + String(finish.getMonth() + 1).padStart(2, '0');
-  const onTrack = projectedDate <= goal.targetDate;
-  // Months from November 2026 to the target date, inclusive of the
-  // target month itself.
-  const target = new Date(Number(goal.targetDate.slice(0, 4)), Number(goal.targetDate.slice(5, 7)) - 1, 1);
-  const monthsToTarget = (target.getFullYear() - base.getFullYear()) * 12 + (target.getMonth() - base.getMonth()) + 1;
-  const monthlyNeeded = monthsToTarget > 0 ? round2(remaining / monthsToTarget) : remaining;
+  const projectedDate = addMonthsToBase(monthsLeft);
+  let monthlyNeeded = 0;
+  if (targetDate) {
+    const monthsToTarget = monthsBetweenInclusive('2026-11', targetDate);
+    monthlyNeeded = monthsToTarget > 0 ? round2(remaining / monthsToTarget) : remaining;
+  }
+  const onTrack = targetDate ? projectedDate <= targetDate : true;
   return { remaining, monthsLeft, projectedDate, onTrack, monthlyNeeded };
 }
 
-// Turn the six-month history into per-month rows with savings filled in:
-// [{ month, income, spending, saved }].
 export function sixMonthTrend(months) {
-  return (months || []).map((m) => ({
-    month: m.month,
-    income: Number(m.income) || 0,
-    spending: Number(m.spending) || 0,
-    saved: round2((Number(m.income) || 0) - (Number(m.spending) || 0)),
+  return (months || []).map((row) => ({
+    month: row.month,
+    income: Number(row.income) || 0,
+    spending: Number(row.spending) || 0,
+    saved: round2((Number(row.income) || 0) - (Number(row.spending) || 0)),
   }));
 }
 
-// The 50/30/20 rule: needs 50%, wants 30%, savings 20% of income.
-// Categories counted as needs: housing, groceries, transport, utilities,
-// health. Wants: dining, entertainment, clothing, kids, household.
-// `spending` is the month's total spend; per-category spend is not
-// needed here because the split compares the recommended dollar amounts
-// against the actual totals passed in by the caller through the
-// `actual` object. Simpler signature: pass income, spending, and the
-// actual needs/wants dollar amounts; the function returns the rule's
-// targets, the actuals, and a one-line verdict.
-// To keep the call site honest, actualSavings is derived as
-// income - spending, so the three actuals always add up to income.
 export function split5020(income, spending, actualNeeds, actualWants) {
   const inc = Number(income) || 0;
+  const spend = Number(spending) || 0;
   const needs = round2(inc * 0.5);
   const wants = round2(inc * 0.3);
   const savings = round2(inc * 0.2);
-  const aNeeds = round2(Number(actualNeeds) || 0);
-  const aWants = round2(Number(actualWants) || 0);
-  const aSavings = round2(inc - (Number(spending) || 0));
+  const aNeeds = Number(actualNeeds) || 0;
+  const aWants = Number(actualWants) || 0;
+  const actualSavings = round2(inc - spend);
+  const needsOver = aNeeds > needs;
+  const savingLow = actualSavings < savings;
   let verdict;
-  if (aSavings >= savings && aNeeds <= needs) {
-    verdict = 'On track — savings meet the 20% rule and needs stay inside 50%.';
-  } else if (aSavings >= savings) {
-    verdict = 'Saving enough, but needs are running above 50% of income.';
-  } else if (aNeeds <= needs) {
-    verdict = 'Needs are inside 50%, but savings are below the 20% target.';
-  } else {
-    verdict = 'Needs are over 50% and savings are below 20% — trim wants first.';
+  if (!needsOver && !savingLow) verdict = 'on-track';
+  else if (needsOver && !savingLow) verdict = 'saving-enough-but-needs-over';
+  else if (!needsOver && savingLow) verdict = 'needs-ok-but-saving-low';
+  else verdict = 'both-off';
+  return { needs, wants, savings, actualNeeds: aNeeds, actualWants: aWants, actualSavings, verdict };
+}
+
+function simulatePayoff(debts, extraPerMonth, strategy) {
+  const extra = Math.max(0, Number(extraPerMonth) || 0);
+  const items = (debts || []).map((d) => ({
+    name: d.name,
+    balance: round2(Number(d.balance) || 0),
+    apr: Number(d.apr) || 0,
+    minimum: round2(Number(d.minimum) || 0),
+  }));
+  const initialPrincipal = round2(items.reduce((s, d) => s + d.balance, 0));
+  if (items.length === 0 || initialPrincipal === 0) {
+    return { order: [], months: 0, totalInterest: 0, totalPaid: 0, neverPaysOff: false };
   }
-  return {
-    needs,
-    wants,
-    savings,
-    actualNeeds: aNeeds,
-    actualWants: aWants,
-    actualSavings: aSavings,
-    verdict,
-  };
+  let totalInterest = 0;
+  let totalPaid = 0;
+  const order = [];
+  let months = 0;
+
+  function pickTarget(open) {
+    if (strategy === 'avalanche') {
+      const sorted = [...open].sort((a, b) => {
+        if (b.apr !== a.apr) return b.apr - a.apr;
+        return a.balance - b.balance;
+      });
+      return sorted[0];
+    }
+    const sorted = [...open].sort((a, b) => a.balance - b.balance);
+    return sorted[0];
+  }
+
+  while (months < 600) {
+    const openAtStart = items.filter((d) => d.balance > 0);
+    if (openAtStart.length === 0) break;
+    // Freed minimums: minimums of debts already paid off before this month.
+    const freed = round2(items.filter((d) => d.balance === 0).reduce((s, d) => s + d.minimum, 0));
+    months += 1;
+    // 1. Accrue interest on every open debt.
+    for (const d of items) {
+      if (d.balance <= 0) continue;
+      const interest = round2((d.balance * d.apr) / 100 / 12);
+      d.balance = round2(d.balance + interest);
+      totalInterest = round2(totalInterest + interest);
+    }
+    // 2. Pay each open debt's minimum (or its remaining balance if smaller).
+    for (const d of items) {
+      if (d.balance <= 0) continue;
+      const pay = Math.min(d.minimum, d.balance);
+      d.balance = round2(d.balance - pay);
+      totalPaid = round2(totalPaid + pay);
+      if (d.balance === 0) order.push(d.name);
+    }
+    // 3. Apply extra + freed minimums to the target debt, re-targeting as debts clear.
+    let pool = round2(extra + freed);
+    while (pool > 0) {
+      const open = items.filter((d) => d.balance > 0);
+      if (open.length === 0) break;
+      const target = pickTarget(open);
+      const pay = Math.min(pool, target.balance);
+      target.balance = round2(target.balance - pay);
+      totalPaid = round2(totalPaid + pay);
+      pool = round2(pool - pay);
+      if (target.balance === 0) order.push(target.name);
+      if (pay === 0) break;
+    }
+  }
+
+  const allPaid = items.every((d) => d.balance === 0);
+  if (!allPaid) {
+    return { order, months: null, totalInterest: round2(totalInterest), totalPaid: round2(totalPaid), neverPaysOff: true };
+  }
+  return { order, months, totalInterest: round2(totalInterest), totalPaid: round2(totalPaid), neverPaysOff: false };
+}
+
+export function debtPayoff(debts, extraPerMonth) {
+  const snowball = simulatePayoff(debts, extraPerMonth, 'snowball');
+  const avalanche = simulatePayoff(debts, extraPerMonth, 'avalanche');
+  let recommendation;
+  if (snowball.neverPaysOff && avalanche.neverPaysOff) recommendation = 'tie';
+  else if (snowball.neverPaysOff) recommendation = 'avalanche';
+  else if (avalanche.neverPaysOff) recommendation = 'snowball';
+  else if (avalanche.totalInterest < snowball.totalInterest) recommendation = 'avalanche';
+  else if (snowball.totalInterest < avalanche.totalInterest) recommendation = 'snowball';
+  else recommendation = 'tie';
+  return { snowball, avalanche, recommendation };
 }
