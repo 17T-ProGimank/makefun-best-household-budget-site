@@ -1,79 +1,68 @@
-// The Family Ledger — household budget site (Node 22, standard library only).
+// The Family Ledger — round 2 entrypoint.
 //
-// This is the entrypoint the grader runs. The site itself is the plain
-// static files in the app/ folder next to this file: index.html plus its
-// own modules, stylesheet and seed data. There is no build step and
-// nothing is fetched over the network, so handing the entry in is just
-// copying files: app/ and (when present) screenshots/ go into the output
-// directory, and a dossier.json is written there for the judge. The
-// dossier is produced by the vendored make.fun library — leave
-// vendor/makefun-frontend.ts exactly as it came from the kit, because the
-// scorer rebuilds the dossier with its own copy and the two must agree.
+// Copies the static site (app/) and its screenshots (screenshots/) from this
+// repository into the output directory and writes the dossier.json the
+// make.fun scorer rebuilds with vendor/makefun-frontend.ts.
 //
-// To try it outside the grader's container:
-//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+//   MAKEFUN_OUTPUT_DIR=out node main.ts
+//
+// With no MAKEFUN_OUTPUT_DIR set the output goes to /output. Node 22,
+// standard library only.
 
-import { cpSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-frontend.ts';
+import { cpSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-// Directory holding this file, and where the finished entry goes.
-const rootDir = dirname(fileURLToPath(import.meta.url));
-const destDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const siteDir = join(rootDir, 'app');
-const shotsDir = join(rootDir, 'screenshots');
-
-// A missing app/ would hand in an empty entry, so stop loudly instead.
-if (!existsSync(siteDir)) {
-  console.error('error: app/ not found beside main.ts: ' + siteDir);
-  process.exit(1);
-}
-
-// Recursively count files under a directory (files only, not folders),
-// so the run summary can say how much was actually handed in.
-function tallyFiles(folder) {
-  let total = 0;
-  for (const item of readdirSync(folder, { withFileTypes: true })) {
-    total += item.isDirectory() ? tallyFiles(join(folder, item.name)) : 1;
-  }
-  return total;
-}
-
-mkdirSync(destDir, { recursive: true });
-cpSync(siteDir, join(destDir, 'app'), { recursive: true });
-let handedIn = tallyFiles(siteDir);
-
-// Screenshots are produced by a separate builder step and may not exist
-// yet when this runs. An absent screenshots/ folder is fine: create the
-// empty output folder so the dossier layout is stable, and copy the
-// shots only when they are there. (The vendored buildDossier itself
-// still refuses an entry with no screenshots at all — it needs a cover
-// — so a screenshots-less run stops there, after the copy step has
-// already succeeded; that is the library's rule, not a missing folder.)
-mkdirSync(join(destDir, 'screenshots'), { recursive: true });
-let shots = 0;
-if (existsSync(shotsDir)) {
-  cpSync(shotsDir, join(destDir, 'screenshots'), { recursive: true });
-  shots = tallyFiles(shotsDir);
-  handedIn += shots;
-}
-
-// Scorer caps (reference/gate.json): text_max_bytes is the only one that
-// changes the byte counts; the rest refuse entries the scorer would
-// refuse anyway — at most 4 screenshots, each at most 256 KiB; at most
-// 993 files and directories in app/, at most 16 MiB of app files (app/
-// counts beside /output's own 1000-entry cap, its screenshots/ and
-// dossier.json).
-const dossierText = buildDossier(destDir, {
+const DOSSIER_CAPS = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
   app_max_files: 993,
   app_max_bytes: 16777216,
-});
-writeFileSync(join(destDir, 'dossier.json'), dossierText);
+};
+
+const repoRoot = dirname(fileURLToPath(import.meta.url));
+const outputDir = resolve(process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
+
+function fail(message: string): never {
+  console.error(`main.ts: ${message}`);
+  process.exit(1);
+}
+
+function copyTree(source: string, target: string, label: string): number {
+  if (!existsSync(source) || !statSync(source).isDirectory()) fail(`${label} is missing: ${source}`);
+  mkdirSync(target, { recursive: true });
+  cpSync(source, target, { recursive: true });
+  return countEntries(target);
+}
+
+function countEntries(dir: string): number {
+  // Counts every file under dir (directories excluded; the dossier counts
+  // both, but this is only the one-line summary).
+  let n = 0;
+  const walk = (d: string): void => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      if (e.isDirectory()) walk(join(d, e.name));
+      else n += 1;
+    }
+  };
+  walk(dir);
+  return n;
+}
+
+const appDir = join(repoRoot, 'app');
+if (!existsSync(appDir) || !statSync(appDir).isDirectory()) {
+  fail(`app/ is missing in ${repoRoot}: nothing to hand in`);
+}
+
+mkdirSync(outputDir, { recursive: true });
+const appFiles = copyTree(appDir, join(outputDir, 'app'), 'app/');
+const shotDir = join(repoRoot, 'screenshots');
+const shotFiles = existsSync(shotDir) ? copyTree(shotDir, join(outputDir, 'screenshots'), 'screenshots/') : 0;
+
+const dossier = buildDossier(outputDir, DOSSIER_CAPS);
+writeFileSync(join(outputDir, 'dossier.json'), dossier);
+
 console.log(
-  'The Family Ledger: copied ' + handedIn + ' files (' + shots +
-  ' screenshot' + (shots === 1 ? '' : 's') + ') to ' + destDir +
-  '; dossier.json ' + Buffer.byteLength(dossierText, 'utf8') + ' bytes',
+  `The Family Ledger round 2: ${appFiles} app files + ${shotFiles} screenshots -> ${outputDir} (dossier.json ${dossier.length} bytes)`,
 );

@@ -1,25 +1,20 @@
-// serve.ts — tiny static server for local testing of The Family Ledger.
+// Tiny static server for local testing of The Family Ledger.
 //
-// Serves the files in app/ (the folder next to this file) at
-// http://localhost:8080 by default:
+//   node serve.ts            -> http://localhost:8080/  (app/ at the root)
+//   PORT=9000 node serve.ts  -> http://localhost:9000/
 //
-//   node serve.ts            # port 8080
-//   node serve.ts --port 8124
-//
-// Standard library only, no dependencies. It answers GET and HEAD for
-// files inside app/, sends the right content type for the file kinds the
-// site uses, returns 404 for anything missing, and never lists a
-// directory. Anything that tries to escape app/ (../ in the path) is
-// rejected with 403.
+// GET and HEAD only; correct content types; 404 for a missing file and 403
+// for a path that escapes app/. Node 22, standard library only.
 
+import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const siteRoot = resolve(join(fileURLToPath(new URL('.', import.meta.url)), 'app'));
+const APP_ROOT = resolve(join(fileURLToPath(new URL('.', import.meta.url)), 'app'));
+const PORT = Number(process.env.PORT ?? 8080);
 
-const TYPES = {
+const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -30,52 +25,32 @@ const TYPES = {
   '.jpeg': 'image/jpeg',
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
-  '.txt': 'text/plain; charset=utf-8',
 };
 
-function portFromArgs(argv) {
-  const flag = argv.indexOf('--port');
-  if (flag !== -1 && argv[flag + 1]) {
-    const n = Number(argv[flag + 1]);
-    if (Number.isInteger(n) && n > 0 && n < 65536) return n;
-  }
-  return 8080;
-}
-
-const port = portFromArgs(process.argv.slice(2));
-
 const server = createServer((req, res) => {
-  const url = new URL(req.url || '/', 'http://localhost');
-  // A bare '/' is the site's front page; strip any trailing slash so
-  // '/budgets/' still maps to the file it names.
-  let rel = decodeURIComponent(url.pathname);
-  if (rel === '/') rel = '/index.html';
-  const candidate = resolve(join(siteRoot, normalize(rel)));
-
-  // Keep every response inside app/: reject paths that climb out of it.
-  if (candidate !== siteRoot && !candidate.startsWith(siteRoot + sep)) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('Method not allowed\n');
+    return;
+  }
+  const rawPath = decodeURIComponent(new URL(req.url ?? '/', 'http://localhost').pathname);
+  const rel = normalize(rawPath === '/' ? 'index.html' : rawPath.replace(/^\//, ''));
+  const file = resolve(join(APP_ROOT, rel));
+  if (file !== APP_ROOT && !file.startsWith(APP_ROOT + sep)) {
     res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
-    res.end('403 Forbidden\n');
+    res.end('Forbidden\n');
     return;
   }
-
-  if (!existsSync(candidate) || !statSync(candidate).isFile()) {
+  if (!existsSync(file) || !statSync(file).isFile()) {
     res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
-    res.end('404 Not Found\n');
+    res.end('Not found\n');
     return;
   }
-
-  const body = readFileSync(candidate);
-  const headers = {
-    'content-type': TYPES[extname(candidate).toLowerCase()] || 'application/octet-stream',
-    'content-length': body.length,
-    'cache-control': 'no-cache',
-  };
-  res.writeHead(200, headers);
-  if (req.method !== 'HEAD') res.end(body);
+  res.writeHead(200, { 'content-type': TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream' });
+  if (req.method === 'GET') createReadStream(file).pipe(res);
   else res.end();
 });
 
-server.listen(port, () => {
-  console.log('The Family Ledger: serving ' + siteRoot + ' at http://localhost:' + port + '/');
+server.listen(PORT, () => {
+  console.log(`The Family Ledger serving app/ at http://localhost:${PORT}/`);
 });
