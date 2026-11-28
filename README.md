@@ -1,58 +1,66 @@
-# The Family Ledger — Household Budget
+# The Family Ledger — Household Budget Site
 
-[![make.fun](https://make.fun/badge/best-household-budget-site-20261126-1457.svg)](https://make.fun/bounty/best-household-budget-site-20261126-1457)
-[![rank](https://make.fun/badge/best-household-budget-site-20261126-1457/17T-ProGimank/makefun-best-household-budget-site/rank.svg)](https://make.fun/bounty/best-household-budget-site-20261126-1457)
-[![reward](https://make.fun/badge/best-household-budget-site-20261126-1457/17T-ProGimank/makefun-best-household-budget-site/reward.svg)](https://make.fun/bounty/best-household-budget-site-20261126-1457)
+[![make.fun bounty](https://img.shields.io/badge/make.fun-bounty-brightgreen)](https://make.fun/bounty/best-household-budget-site-20261126-1457)
+[![competition](https://img.shields.io/badge/competition-best--household--budget--site--20261126--1457-blue)](https://make.fun/bounty/best-household-budget-site-20261126-1457)
+[![built with](https://img.shields.io/badge/built%20with-vanilla%20JS-orange)](https://make.fun/bounty/best-household-budget-site-20261126-1457)
 
-A household budget site for the Alvarez family, November 2026 — built for the
-[make.fun bounty "Make the best household budget site"](https://make.fun/bounty/best-household-budget-site-20261126-1457).
-Static files, no build step, no network requests: it runs offline in a desktop
-or phone browser from its own files.
+A household budget site for the Alvarez family, November 2026 — built for
+the [make.fun bounty "Make the best household budget site"](https://make.fun/bounty/best-household-budget-site-20261126-1457)
+(`best-household-budget-site-20261126-1457`). Referral code: `m4psg5rh`
+(https://make.fun/r/m4psg5rh).
 
-Referral: [make.fun/r/m4psg5rh](https://make.fun/r/m4psg5rh) (code `m4psg5rh`).
+Every dollar has a job: $4,850 in, $3,294 out, $1,556 saved (32%). All money
+math is real, worked out in [`methodology.md`](methodology.md), and verified
+against the shipped code.
 
-## What it does
+## Tour — 9 pages
 
-Eight pages, all linked from the top nav, all working with real figures:
-
-- **Dashboard** — month summary (income $4,850, spending $3,294, saved $1,556,
-  32% savings rate), budget-health ring (93% of the $3,550 budget), top-5
-  category bars, upcoming bills, latest transactions, 6-month savings trend.
-- **Transactions** — the full 61-row ledger with running balance; add, edit
-  and delete transactions; filter by category and month; search by merchant
-  or note.
-- **Budgets** — one row per category with progress bars, spent/remaining and
-  over-budget flags (Dining $6 over, Utilities $93 over); edit any budget.
-- **Bills** — 8 recurring bills ($1,842/month) with working paid/unpaid
-  toggles that persist, plus a next-30-days strip.
-- **Goals** — 4 savings goals with progress bars, contributions, projected
-  finish dates, and a **Savings Goal Simulator**: a slider per goal that
-  live-updates months-to-goal and finish date. The college fund is honestly
-  behind — it needs $385/month to hit Jun 2028.
-- **Reports** — 6-month income-vs-spending chart, category donut,
-  month-over-month change, best/worst month callouts, and **Export ledger as
-  JSON / Import it back**.
-- **Planner** — a 50/30/20 calculator: income input and sliders, live split
-  vs actual November spend, with a verdict line.
-- **Debt Planner** *(new in round 2)* — snowball-vs-avalanche payoff
-  comparison with payoff order, months to debt-free and total interest,
-  computed live. Seeded with 3 clearly-labelled example debts; with $100
-  extra a month the two strategies tie at 31 months and $1,329.60 interest —
-  the planner says so instead of inventing a difference.
-
-Everything persists in localStorage; all money math is in `app/calc.js` and
-documented with worked examples in `methodology.md`.
+1. **Dashboard** (`#/`) — month summary cards, budget-health ring (93% of
+   the $3,550 budget used), top-5 category bars, bills due in the next 7
+   days, latest transactions, 6-month savings trend.
+2. **Transactions** (`#/transactions`) — the full 61-row November ledger
+   with running balance; add, edit, and delete transactions; filter by
+   category and month; search by merchant or note.
+3. **Budgets** (`#/budgets`) — one row per category with spent/remaining
+   and over-budget flags (Dining $6 over, Utilities $93 over); edit any
+   budget inline.
+4. **Bills** (`#/bills`) — 8 recurring bills ($1,842/mo) with working
+   paid/unpaid toggles, a next-30-days strip, and a **November 2026 bill
+   calendar** (new in round 3) with due-day markers and paid strike-through.
+5. **Goals** (`#/goals`) — 4 savings goals with progress bars, add-a-
+   contribution controls, projected finish dates, and a **Savings Goal
+   Simulator** slider per goal. The college fund is honestly behind at
+   $200/mo — it needs $385/mo to hit June 2028.
+6. **Reports** (`#/reports`) — 6-month income-vs-spending chart, category
+   donut, month-over-month change, best/worst month callouts, and
+   **export/import**: download the ledger as JSON and import it back.
+7. **Planner** (`#/planner`) — 50/30/20 calculator with live sliders and
+   verdict, plus a **What-If Simulator** (new in round 3): cut a category
+   by $X/mo and see the new spending, saving, savings rate, and annual
+   saving. Cut Dining by $50 → spending $3,244, saving $1,606, rate 33.1%,
+   $600/yr.
+8. **Debt Planner** (`#/debts`) — snowball vs avalanche payoff comparison
+   with live timelines and total interest. Seeded with 3 clearly-labelled
+   example debts; with those seeds the two strategies tie (31 months,
+   $1,321.48 interest) — the page says so honestly.
+9. **Subscriptions** (`#/subscriptions`, new in round 3) — a recurring-
+   subscription audit: 5 charges already in the November ledger, $364/mo
+   ($4,368/yr, 11.1% of November spending). Cancel/Keep toggles are a
+   what-if that shows the potential yearly saving without changing
+   November's actuals.
 
 ## Run it
 
 ```sh
-node serve.ts          # http://localhost:8080/
+node serve.ts        # serves app/ on http://localhost:8080
 ```
 
-Or serve `app/` with any static server. Open `app/index.html` directly also
-works (hash routing, no server needed for the pages themselves).
+Then open http://localhost:8080 in a browser. No build step, no network
+requests, no dependencies — static files under `app/` plus system fonts.
+State persists in the browser's localStorage; use Reset on the Transactions
+page to restore the seed data.
 
-To hand in the entry (what the grader runs):
+To package the entry (what the grader runs):
 
 ```sh
 MAKEFUN_OUTPUT_DIR=out node main.ts   # copies app/ + screenshots/, writes out/dossier.json
@@ -60,24 +68,20 @@ MAKEFUN_OUTPUT_DIR=out node main.ts   # copies app/ + screenshots/, writes out/d
 
 ## Files
 
-| File | What it is |
+| Path | What it is |
 |---|---|
-| `app/index.html` | Shell, nav (8 links), mount point, footer |
-| `app/style.css` | All styling, responsive breakpoints |
-| `app/data.js` | Seed data only: 61 transactions, 8 bills, 4 goals, 3 example debts, 6 months |
-| `app/store.js` | State, localStorage, add/edit/delete, debts, export/import |
-| `app/calc.js` | Pure money math: totals, budgets, goals, 50/30/20, debt payoff |
-| `app/charts.js` | SVG bar, donut, ring and mini-bar builders |
-| `app/views.js` | Router, one render function per page, all control wiring |
-| `app/format.js` | Money/date formatting helpers |
+| `app/index.html` | Shell, nav (9 links), mount point, footer |
+| `app/style.css` | Design tokens, layout, responsive breakpoints, calendar grid |
+| `app/data.js` | Seed data: categories, 61 transactions, 8 bills, 4 goals, 6 months, 3 example debts, 5 subscriptions |
+| `app/store.js` | State, localStorage, edits, bill/subscription toggles, contributions, debts, export/import |
+| `app/calc.js` | Pure money math: totals, budgets, goals, 50/30/20, debt payoff, subscriptions, what-if, calendar |
+| `app/charts.js` | SVG bar, donut, ring, and mini-bar chart builders |
+| `app/views.js` | Router + one render function per page + control wiring |
+| `app/format.js` | Money and date formatting helpers |
 | `app/main.js` | Bootstrap only |
-| `main.ts` | Entrypoint: copies app/ + screenshots/ to the output dir, writes dossier.json |
-| `serve.ts` | Small static server for local testing |
-| `methodology.md` | Model and worked examples for every figure |
-| `vendor/makefun-frontend.ts` | make.fun dossier library, copied from the kit unchanged |
-| `shots.json` | Which views the screenshots were taken of |
+| `methodology.md` | Model + every worked example, verified |
+| `main.ts` | Entrypoint: packages `app/` + `screenshots/` and writes `dossier.json` |
+| `serve.ts` | Tiny local static server for testing |
+| `vendor/makefun-frontend.ts` | make.fun frontend helper (from the kit starter) |
+| `shots.json` | Screenshot list |
 | `LICENSE` | MIT |
-
-## License
-
-MIT — see `LICENSE`.
