@@ -1,8 +1,8 @@
 # The Family Ledger — Household Budget Site
 
-[![make.fun bounty](https://img.shields.io/badge/make.fun-bounty-brightgreen)](https://make.fun/bounty/best-household-budget-site-20261126-1457)
-[![competition](https://img.shields.io/badge/competition-best--household--budget--site--20261126--1457-blue)](https://make.fun/bounty/best-household-budget-site-20261126-1457)
-[![built with](https://img.shields.io/badge/built%20with-vanilla%20JS-orange)](https://make.fun/bounty/best-household-budget-site-20261126-1457)
+[![make.fun](https://make.fun/badge/best-household-budget-site-20261126-1457.svg)](https://make.fun/bounty/best-household-budget-site-20261126-1457)
+[![rank](https://make.fun/badge/best-household-budget-site-20261126-1457/17T-ProGimank/makefun-best-household-budget-site/rank.svg)](https://make.fun/bounty/best-household-budget-site-20261126-1457)
+[![reward](https://make.fun/badge/best-household-budget-site-20261126-1457/17T-ProGimank/makefun-best-household-budget-site/reward.svg)](https://make.fun/bounty/best-household-budget-site-20261126-1457)
 
 A household budget site for the Alvarez family, November 2026 — built for
 the [make.fun bounty "Make the best household budget site"](https://make.fun/bounty/best-household-budget-site-20261126-1457)
