@@ -1,103 +1,104 @@
-// views.js — router + one render function per page + all control wiring.
-// Imports data.js, store.js, calc.js, format.js, charts.js. Owns the DOM.
-// Every render computes from store/calc; no hardcoded figures.
-// State is loaded fresh from loadState() on every render; after any
-// mutation, render() is called again.
-
-import { HOUSEHOLD_NAME, CURRENT_MONTH, MONTHLY_INCOME, CATEGORIES, BILLS, GOALS, MONTHS } from './data.js';
-import {
-  loadState, saveState, nextTransactionId, addTransaction, updateTransaction,
-  deleteTransaction, setBudget, toggleBillPaid, isBillPaid, addContribution,
-  goalSaved, addDebt, updateDebt, deleteDebt, exportLedger, importLedger,
-} from './store.js';
-import {
-  sumTransactions, monthTotals, categorySpend, budgetStatus, billsDueNext,
-  goalProjection, sixMonthTrend, split5020, monthsToGoal, debtPayoff,
-} from './calc.js';
-import { money, money0, pct, shortDate, monthName, monthShort, clamp } from './format.js';
+import { HOUSEHOLD_NAME, CURRENT_MONTH, MONTHLY_INCOME, CATEGORIES, TRANSACTIONS, BILLS, GOALS, MONTHS, DEBTS, SUBSCRIPTIONS } from './data.js';
+import { seedState, loadState, saveState, nextTransactionId, addTransaction, updateTransaction, deleteTransaction, setBudget, toggleBillPaid, isBillPaid, addContribution, goalSaved, setMonth, resetState, monthKeyOf, addDebt, updateDebt, deleteDebt, exportLedger, importLedger, toggleSubscription } from './store.js';
+import { sumTransactions, monthTotals, categorySpend, budgetStatus, billsDueNext, goalProjection, sixMonthTrend, split5020, monthsToGoal, debtPayoff, subscriptionTotals, whatIf, monthCalendar } from './calc.js';
+import { money, money0, pct, shortDate, monthName, monthShort, daysUntil, clamp } from './format.js';
 import { barChart, donutChart, ringChart, miniBars } from './charts.js';
 
-// "Today" for the November 2026 snapshot (upcoming-bills windows etc.).
 const TODAY = '2026-11-26';
+const MONTH_KEY = '2026-11';
+const NEEDS_CATS = ['housing', 'groceries', 'transport', 'utilities', 'health'];
+const WANTS_CATS = ['dining', 'entertainment', 'clothing', 'kids', 'household'];
 
-let state = loadState();
-
-// UI state that survives re-renders within the session.
+// UI state that survives re-renders (not ledger state).
+let txFilter = { category: 'all', month: MONTH_KEY, search: '' };
 let editingTxId = null;
 let editingDebtId = null;
-let txFilter = { category: 'all', month: 'all', q: '' };
-let importNote = '';
+let extraPayment = 100;
 let plannerIncome = MONTHLY_INCOME;
 let plannerNeedsPct = 50;
 let plannerWantsPct = 30;
-let plannerSavingsPct = 20;
-let debtExtra = 100;
+let wiCategory = 'dining';
+let wiCut = 50;
+let reportNote = '';
+let reportError = '';
 
-function esc(s) {
+export function esc(s) {
   return String(s == null ? '' : s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function catById(id) {
-  return CATEGORIES.find((c) => c.id === id) || null;
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 function catName(id) {
-  if (id === 'income') return 'Income';
-  const c = catById(id);
+  const c = CATEGORIES.find((x) => x.id === id);
   return c ? c.name : id;
 }
 
-function paidSet() {
-  return new Set(Object.keys(state.paidBills || {}).filter((k) => state.paidBills[k]));
+function catColor(id) {
+  const c = CATEGORIES.find((x) => x.id === id);
+  return c ? c.color : '#6b6f66';
 }
 
-function totalBudget() {
-  return effectiveCategories().reduce((a, c) => a + (c.budget || 0), 0);
+// Categories with the user's edited budgets applied: the Budgets page saves
+// edits into state.budgets, so every page that shows a budget must read
+// them here instead of the seed CATEGORIES, or an edit would never display.
+function effectiveCategories(state) {
+  const budgets = (state && state.budgets) || {};
+  return CATEGORIES.map((c) => (typeof budgets[c.id] === 'number'
+    ? { ...c, budget: budgets[c.id] }
+    : c));
 }
 
-// Categories with the user's edited budgets from state applied on top of
-// the seed budgets in data.js.
-function effectiveCategories() {
-  return CATEGORIES.map((c) => ({ ...c, budget: (state.budgets && state.budgets[c.id] != null) ? state.budgets[c.id] : c.budget }));
+function addMonths(ym, n) {
+  const [y, m] = ym.split('-').map(Number);
+  const total = (y * 12 + (m - 1)) + n;
+  const ny = Math.floor(total / 12);
+  const nm = (total % 12) + 1;
+  return ny + '-' + String(nm).padStart(2, '0');
 }
 
-function needsCats() {
-  return ['housing', 'groceries', 'transport', 'utilities', 'health'];
+function monthsBetween(a, b) {
+  const [ay, am] = a.split('-').map(Number);
+  const [by, bm] = b.split('-').map(Number);
+  return (by - ay) * 12 + (bm - am);
 }
 
-function wantsCats() {
-  return ['dining', 'entertainment', 'clothing', 'kids', 'household'];
+function monthOptions(selected) {
+  const keys = [...new Set(TRANSACTIONS.map((t) => monthKeyOf(t.date)))].sort();
+  if (!keys.includes(MONTH_KEY)) keys.push(MONTH_KEY);
+  return keys.map((k) => '<option value="' + k + '"' + (k === selected ? ' selected' : '') + '>' + esc(monthName(k)) + '</option>').join('');
 }
 
-function sumCats(spentByCat, ids) {
-  return ids.reduce((a, id) => a + (spentByCat[id] || 0), 0);
+function categoryOptions(selected, includeAll) {
+  let out = includeAll ? '<option value="all">All categories</option>' : '';
+  out += CATEGORIES.map((c) => '<option value="' + c.id + '"' + (c.id === selected ? ' selected' : '') + '>' + esc(c.name) + '</option>').join('');
+  return out;
 }
 
-function verdictText(v) {
-  if (v === 'on-track') return 'On track — needs are within 50% of income and you are saving at least 20%.';
-  if (v === 'saving-enough-but-needs-over') return 'Saving enough, but needs are over 50% of income — look for a needs cost to trim.';
-  if (v === 'needs-ok-but-saving-low') return 'Needs look fine, but savings are under 20% of income — try moving a little from wants to savings.';
-  if (v === 'both-off') return 'Both off target — needs are over 50% and savings are under 20%. Start with one small cut in wants.';
-  return String(v || '');
+function verdictClass(v) {
+  return /on track/i.test(v || '') ? 'verdict verdict-good' : 'verdict verdict-warn';
 }
 
-function monthKeyOfDue(dueDate) {
-  return dueDate.slice(0, 7);
+function goalSimLine(goal, saved, monthly) {
+  const remaining = Math.max(0, goal.target - saved);
+  const months = monthsToGoal(goal.target, saved, monthly);
+  if (remaining <= 0) return 'Fully funded — goal reached.';
+  if (months == null) return 'Set a monthly contribution above $0 to see when this goal finishes.';
+  const finish = addMonths(MONTH_KEY, months);
+  const span = monthsBetween(MONTH_KEY, goal.targetDate);
+  const needed = span > 0 ? Math.ceil(remaining / span) : remaining;
+  const onTrack = finish <= goal.targetDate;
+  return months + ' months to go at ' + money0(monthly) + '/mo — finish ' + monthName(finish) +
+    ' · needs ' + money0(needed) + '/mo to hit ' + monthName(goal.targetDate) +
+    ' · ' + (onTrack ? 'On track' : 'Behind schedule');
 }
 
-// ---------------------------------------------------------------- router
-
+// ---------------------------------------------------------------- render()
 export function render() {
-  state = loadState();
   const app = document.getElementById('app');
   if (!app) return;
-  const hash = (window.location.hash || '#/').replace(/^#/, '');
-  const route = hash === '' || hash === '/' ? '' : hash.replace(/^\//, '').split('/')[0];
+  const hash = (location.hash || '#/').replace(/^#\/?/, '');
+  const route = hash.split('/')[0] || '';
+  const state = loadState();
   const pages = {
     '': renderDashboard,
     transactions: renderTransactions,
@@ -107,687 +108,572 @@ export function render() {
     reports: renderReports,
     planner: renderPlanner,
     debts: renderDebts,
+    subscriptions: renderSubscriptions,
   };
   const fn = pages[route] || renderDashboard;
-  app.innerHTML = fn();
-  document.querySelectorAll('.site-nav .nav-link').forEach((a) => {
-    a.classList.toggle('active', (a.dataset.route || '') === (pages[route] ? route : ''));
+  app.innerHTML = fn(state);
+  document.querySelectorAll('.nav-link').forEach((a) => {
+    a.classList.toggle('active', a.dataset.route === (pages[route] ? route : ''));
   });
-  wirePage(route in pages ? route : '');
+  wirePage(route in pages ? route : '', state);
 }
 
-function wirePage(route) {
-  if (route === 'transactions') wireTransactions();
-  else if (route === 'budgets') wireBudgets();
-  else if (route === 'bills') wireBills();
-  else if (route === 'goals') wireGoals();
-  else if (route === 'reports') wireReports();
-  else if (route === 'planner') wirePlanner();
-  else if (route === 'debts') wireDebts();
+function wirePage(route, state) {
+  if (route === 'transactions') wireTransactions(state);
+  if (route === 'budgets') wireBudgets(state);
+  if (route === 'bills') wireBills(state);
+  if (route === 'goals') wireGoals(state);
+  if (route === 'reports') wireReports(state);
+  if (route === 'planner') wirePlanner(state);
+  if (route === 'debts') wireDebts(state);
+  if (route === 'subscriptions') wireSubscriptions(state);
 }
 
 // ---------------------------------------------------------------- Dashboard
-
-export function renderDashboard() {
-  const t = monthTotals(state.transactions, CURRENT_MONTH);
-  const spentByCat = categorySpend(state.transactions, CURRENT_MONTH);
-  const status = budgetStatus(effectiveCategories(), spentByCat);
-  const top5 = [...status].sort((a, b) => b.spent - a.spent).slice(0, 5);
-  const totalBud = totalBudget();
-  const ring = ringChart(totalBud > 0 ? t.spending / totalBud : 0, {
-    title: 'Budget health',
-    size: 180,
-    centerLabel: pct(totalBud > 0 ? t.spending / totalBud : 0),
-    centerSub: 'of ' + money0(totalBud) + ' budget',
-  });
-  const upcoming = billsDueNext(BILLS, paidSet(), TODAY, 7);
-  const latest = [...state.transactions]
-    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : (a.type === 'income' ? -1 : 1)))
-    .slice(0, 8);
+function renderDashboard(state) {
+  const totals = monthTotals(state.transactions, MONTH_KEY);
+  const spent = categorySpend(state.transactions, MONTH_KEY);
+  const cats = effectiveCategories(state);
+  const status = budgetStatus(cats, spent);
+  const totalBudget = cats.reduce((s, c) => s + c.budget, 0);
+  const ringPct = totalBudget > 0 ? totals.spending / totalBudget : 0;
+  const top5 = status.slice().sort((a, b) => b.spent - a.spent).slice(0, 5);
+  const upcoming = billsDueNext(BILLS, state.paidBills || {}, TODAY, 7);
+  const latest = state.transactions.slice().sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)).slice(0, 8);
   const trend = sixMonthTrend(MONTHS);
-  const mini = miniBars(trend.map((m) => m.saved), {
-    title: 'Saved per month',
-    width: 340,
-    height: 120,
-    labels: trend.map((m) => monthShort(m.month)),
-    money,
-  });
+  const savedVals = trend.map((t) => t.saved);
+  const savedLabels = trend.map((t) => monthShort(t.month));
 
-  let h = `<section class="page"><h1 class="page-title">Dashboard</h1>`;
-  h += `<p class="page-sub">${esc(HOUSEHOLD_NAME)} · ${esc(monthName(CURRENT_MONTH))} · Every dollar has a job.</p>`;
-  h += `<div class="stat-grid">`;
-  h += `<div class="stat-card"><div class="stat-label">Income</div><div class="stat-value">${money(t.income)}</div><div class="stat-note">November 2026</div></div>`;
-  h += `<div class="stat-card"><div class="stat-label">Spending</div><div class="stat-value">${money(t.spending)}</div><div class="stat-note">61 transactions</div></div>`;
-  h += `<div class="stat-card"><div class="stat-label">Saved</div><div class="stat-value">${money(t.saved)}</div><div class="stat-note">Income minus spending</div></div>`;
-  h += `<div class="stat-card"><div class="stat-label">Savings rate</div><div class="stat-value">${pct(t.rate)}</div><div class="stat-note">Saved ÷ income</div></div>`;
-  h += `</div>`;
-
-  h += `<div class="two-col"><div class="card"><h2 class="card-title">Budget health</h2><div class="ring-wrap">${ring}</div>`;
-  h += `<p class="muted">Spent ${money(t.spending)} of a ${money0(totalBud)} budget. ${money0(totalBud - t.spending)} left for November.</p></div>`;
-  h += `<div class="card"><h2 class="card-title">Top spending categories</h2>`;
-  top5.forEach((c) => {
-    h += `<div class="cat-row"><span class="cat-name">${esc(c.name)}</span><span class="cat-nums">${money(c.spent)} of ${money0(c.budget)}</span></div>`;
-    h += `<div class="bar"><div class="bar-fill${c.over ? ' over' : ''}" style="width:${clamp(c.pct * 100, 0, 100)}%"></div></div>`;
-  });
-  h += `</div></div>`;
-
-  h += `<div class="two-col"><div class="card"><h2 class="card-title">Upcoming bills — next 7 days</h2>`;
-  if (upcoming.length === 0) {
-    h += `<p class="muted">No bills due in the next 7 days.</p>`;
-  } else {
-    h += `<ul class="upcoming-list">`;
-    upcoming.forEach((u) => {
-      const paid = isBillPaid(state, u.bill.id, monthKeyOfDue(u.dueDate));
-      h += `<li><span>${esc(u.bill.name)} — due ${esc(shortDate(u.dueDate))} (${u.daysAway} day${u.daysAway === 1 ? '' : 's'})</span><span class="amt">${money(u.bill.amount)}</span> <span class="badge ${paid ? 'badge-paid' : 'badge-due'}">${paid ? 'Paid' : 'Due'}</span></li>`;
-    });
-    h += `</ul>`;
-  }
-  h += `</div>`;
-  h += `<div class="card"><h2 class="card-title">Savings trend — last 6 months</h2><div class="trend-mini">${mini}</div>`;
-  const bestM = [...trend].sort((a, b) => b.saved - a.saved)[0];
-  const worstM = [...trend].sort((a, b) => a.saved - b.saved)[0];
-  h += `<p class="muted">Best month: ${esc(monthName(bestM.month))} (${money(bestM.saved)} saved). Worst: ${esc(monthName(worstM.month))} (${money(worstM.saved)} saved).</p></div></div>`;
-
-  h += `<div class="card"><h2 class="card-title">Latest transactions</h2><table class="tx-table"><thead><tr><th>Date</th><th>Merchant</th><th>Category</th><th class="num">Amount</th></tr></thead><tbody>`;
-  latest.forEach((tx) => {
-    h += `<tr><td>${esc(shortDate(tx.date))}</td><td>${esc(tx.merchant)}</td><td>${esc(catName(tx.category))}</td><td class="num ${tx.type === 'income' ? 'money-pos' : 'money-neg'}">${tx.type === 'income' ? '+' : '−'}${money(tx.amount)}</td></tr>`;
-  });
-  h += `</tbody></table><p><a href="#/transactions">See all transactions →</a></p></div>`;
-  h += `</section>`;
-  return h;
+  return '<section class="page">' +
+    '<h1 class="page-title">Dashboard — ' + esc(monthName(MONTH_KEY)) + '</h1>' +
+    '<p class="page-sub">' + esc(HOUSEHOLD_NAME) + ' · ' + esc(monthName(MONTH_KEY)) + ' at a glance.</p>' +
+    '<div class="stat-grid">' +
+    '<div class="stat-card"><div class="stat-label">Income</div><div class="stat-value">' + money0(totals.income) + '</div><div class="stat-note">November income</div></div>' +
+    '<div class="stat-card"><div class="stat-label">Spending</div><div class="stat-value">' + money0(totals.spending) + '</div><div class="stat-note">of ' + money0(totalBudget) + ' budgeted</div></div>' +
+    '<div class="stat-card"><div class="stat-label">Saved</div><div class="stat-value money-pos">' + money0(totals.saved) + '</div><div class="stat-note">Income minus spending</div></div>' +
+    '<div class="stat-card"><div class="stat-label">Savings rate</div><div class="stat-value">' + pct(totals.rate) + '</div><div class="stat-note">Target: 20% or more</div></div>' +
+    '</div>' +
+    '<div class="two-col">' +
+    '<div class="card"><h2 class="card-title">Budget health</h2>' +
+    '<div class="ring-wrap">' + ringChart(ringPct, { title: 'Budget health', size: 140, centerLabel: pct(ringPct), centerSub: 'of budget spent', color: '#2e6b4f', overColor: '#b3402e' }) +
+    '<p>' + money0(totals.spending) + ' spent of a ' + money0(totalBudget) + ' budget — ' + pct(ringPct) + ' used, ' + money0(totalBudget - totals.spending) + ' left.</p></div></div>' +
+    '<div class="card"><h2 class="card-title">Top spending categories</h2>' +
+    top5.map((c) => '<div class="cat-row"><span class="cat-name">' + esc(c.name) + '</span><span class="cat-nums">' + money0(c.spent) + ' of ' + money0(c.budget) + '</span><div class="bar"><div class="bar-fill' + (c.over ? ' over' : '') + '" style="width:' + Math.min(100, Math.round(c.pct * 100)) + '%"></div></div></div>').join('') +
+    '</div></div>' +
+    '<div class="two-col">' +
+    '<div class="card"><h2 class="card-title">Upcoming bills — next 7 days</h2>' +
+    (upcoming.length ? '<ul class="upcoming-list">' + upcoming.map((u) => '<li><span>' + esc(u.bill.name) + ' · ' + esc(shortDate(u.dueDate)) + (u.paid ? ' <span class="badge badge-paid">Paid</span>' : '') + '</span><span class="amt">' + money0(u.bill.amount) + ' · ' + u.daysAway + 'd</span></li>').join('') + '</ul>'
+      : '<p class="muted">No bills due in the next 7 days.</p>') +
+    '</div>' +
+    '<div class="card"><h2 class="card-title">Latest transactions</h2>' +
+    '<table class="tx-table"><thead><tr><th>Date</th><th>Merchant</th><th>Amount</th></tr></thead><tbody>' +
+    latest.map((t) => '<tr><td>' + esc(shortDate(t.date)) + '</td><td>' + esc(t.merchant) + '</td><td class="num ' + (t.type === 'income' ? 'money-pos' : 'money-neg') + '">' + (t.type === 'income' ? '+' : '−') + money(t.amount) + '</td></tr>').join('') +
+    '</tbody></table><p><a href="#/transactions">See all transactions</a></p></div>' +
+    '</div>' +
+    '<div class="card"><h2 class="card-title">Savings — last 6 months</h2>' +
+    miniBars(savedVals, { title: 'Monthly savings', width: 640, height: 110, labels: savedLabels, color: '#2e6b4f', money: true }) +
+    '<p class="muted">Saved ' + money0(trend[trend.length - 1].saved) + ' in ' + esc(monthName(MONTH_KEY)) + ', up from ' + money0(trend[0].saved) + ' in ' + esc(monthName(trend[0].month)) + '.</p></div>' +
+    '</section>';
 }
 
 // ---------------------------------------------------------------- Transactions
-
-function filteredTransactions() {
-  let list = [...state.transactions];
-  if (txFilter.category !== 'all') list = list.filter((t) => t.category === txFilter.category);
-  if (txFilter.month !== 'all') list = list.filter((t) => t.date.slice(0, 7) === txFilter.month);
-  if (txFilter.q) {
-    const q = txFilter.q.toLowerCase();
+function renderTransactions(state) {
+  const f = txFilter;
+  let list = state.transactions.slice().sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  if (f.month !== 'all') list = list.filter((t) => monthKeyOf(t.date) === f.month);
+  if (f.category !== 'all') list = list.filter((t) => t.category === f.category);
+  if (f.search.trim()) {
+    const q = f.search.trim().toLowerCase();
     list = list.filter((t) => (t.merchant + ' ' + (t.note || '')).toLowerCase().includes(q));
   }
-  list.sort((a, b) => {
-    if (a.date !== b.date) return a.date < b.date ? -1 : 1;
-    if (a.type !== b.type) return a.type === 'income' ? -1 : 1;
-    return a.id < b.id ? -1 : 1;
-  });
-  return list;
-}
-
-function txTableHtml() {
-  const list = filteredTransactions();
-  let running = 0;
-  let h = `<table class="tx-table"><thead><tr><th>Date</th><th>Merchant</th><th>Category</th><th>Note</th><th class="num">Amount</th><th class="num">Balance</th><th></th></tr></thead><tbody>`;
-  list.forEach((tx) => {
-    running += tx.type === 'income' ? tx.amount : -tx.amount;
-    h += `<tr><td>${esc(shortDate(tx.date))}</td><td>${esc(tx.merchant)}</td><td>${esc(catName(tx.category))}</td><td class="muted">${esc(tx.note || '')}</td>`;
-    h += `<td class="num ${tx.type === 'income' ? 'money-pos' : 'money-neg'}">${tx.type === 'income' ? '+' : '−'}${money(tx.amount)}</td>`;
-    h += `<td class="num">${money(running)}</td>`;
-    h += `<td class="num"><button type="button" class="btn btn-ghost" data-tx-edit="${esc(tx.id)}">Edit</button> <button type="button" class="btn btn-ghost" data-tx-del="${esc(tx.id)}">Delete</button></td></tr>`;
-  });
-  if (list.length === 0) h += `<tr><td colspan="7" class="muted">No transactions match these filters.</td></tr>`;
-  h += `</tbody></table>`;
   const inc = sumTransactions(list, 'income');
-  const sp = sumTransactions(list, 'expense');
-  h += `<p class="muted">Income ${money(inc)} · Spending ${money(sp)} · Net ${money(inc - sp)} · ${list.length} transaction${list.length === 1 ? '' : 's'}</p>`;
-  return h;
-}
+  const exp = sumTransactions(list, 'expense');
+  // Running balance in chronological order.
+  const chrono = list.slice().sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  const balById = {};
+  let bal = 0;
+  chrono.forEach((t) => { bal += t.type === 'income' ? t.amount : -t.amount; balById[t.id] = bal; });
 
-export function renderTransactions() {
-  const months = [...new Set(state.transactions.map((t) => t.date.slice(0, 7)))].sort();
   const editing = editingTxId ? state.transactions.find((t) => t.id === editingTxId) : null;
-  let h = `<section class="page"><h1 class="page-title">Transactions</h1><p class="page-sub">The full November ledger — add, edit, delete, filter and search.</p>`;
 
-  h += `<div class="card"><h2 class="card-title">${editing ? 'Edit transaction' : 'Add a transaction'}</h2>`;
-  h += `<form id="tx-form"><div class="form-grid">`;
-  h += `<label>Date <input type="date" id="tx-date" value="${editing ? esc(editing.date) : '2026-11-26'}" required></label>`;
-  h += `<label>Type <select id="tx-type"><option value="expense"${!editing || editing.type === 'expense' ? ' selected' : ''}>Expense</option><option value="income"${editing && editing.type === 'income' ? ' selected' : ''}>Income</option></select></label>`;
-  h += `<label>Category <select id="tx-category">`;
-  CATEGORIES.forEach((c) => {
-    h += `<option value="${esc(c.id)}"${editing && editing.category === c.id ? ' selected' : ''}>${esc(c.name)}</option>`;
-  });
-  h += `<option value="income"${editing && editing.category === 'income' ? ' selected' : ''}>Income</option></select></label>`;
-  h += `<label>Merchant <input type="text" id="tx-merchant" value="${editing ? esc(editing.merchant) : ''}" placeholder="Who was paid?"></label>`;
-  h += `<label>Note <input type="text" id="tx-note" value="${editing ? esc(editing.note || '') : ''}" placeholder="Optional note"></label>`;
-  h += `<label>Amount ($) <input type="number" id="tx-amount" min="0.01" step="0.01" value="${editing ? esc(String(editing.amount)) : ''}" placeholder="0.00"></label>`;
-  h += `</div><div class="form-row"><button type="submit" class="btn btn-primary">${editing ? 'Save changes' : 'Add transaction'}</button>`;
-  if (editing) h += ` <button type="button" class="btn btn-ghost" id="tx-cancel">Cancel</button>`;
-  h += `</div><p class="muted" id="tx-form-error" role="alert"></p></form></div>`;
-
-  h += `<div class="card"><div class="form-row">`;
-  h += `<label>Category <select id="tx-filter-category"><option value="all">All categories</option>`;
-  CATEGORIES.forEach((c) => {
-    h += `<option value="${esc(c.id)}"${txFilter.category === c.id ? ' selected' : ''}>${esc(c.name)}</option>`;
-  });
-  h += `<option value="income"${txFilter.category === 'income' ? ' selected' : ''}>Income</option></select></label>`;
-  h += `<label>Month <select id="tx-filter-month"><option value="all">All months</option>`;
-  months.forEach((m) => {
-    h += `<option value="${esc(m)}"${txFilter.month === m ? ' selected' : ''}>${esc(monthName(m))}</option>`;
-  });
-  h += `</select></label>`;
-  h += `<label>Search <input type="search" id="tx-search" value="${esc(txFilter.q)}" placeholder="Merchant or note"></label>`;
-  h += `</div><div id="tx-table-wrap">${txTableHtml()}</div></div>`;
-  h += `</section>`;
-  return h;
+  return '<section class="page">' +
+    '<h1 class="page-title">Transactions</h1>' +
+    '<p class="page-sub">The full November ledger — ' + state.transactions.length + ' transactions.</p>' +
+    '<div class="card"><h2 class="card-title">Filter</h2><div class="form-row">' +
+    '<label>Category <select id="tx-filter-cat">' + categoryOptions(f.category, true) + '</select></label>' +
+    '<label>Month <select id="tx-filter-month"><option value="all">All months</option>' + monthOptions(f.month === 'all' ? MONTH_KEY : f.month) + '</select></label>' +
+    '<label>Search <input id="tx-filter-search" type="search" placeholder="Merchant or note" value="' + esc(f.search) + '"></label>' +
+    '</div></div>' +
+    '<div class="card"><h2 class="card-title">' + (editing ? 'Edit transaction' : 'Add a transaction') + '</h2>' +
+    '<form id="tx-form"><div class="form-grid">' +
+    '<label>Date <input id="tx-date" type="date" value="' + (editing ? esc(editing.date) : TODAY) + '" required></label>' +
+    '<label>Type <select id="tx-type"><option value="expense"' + (!editing || editing.type === 'expense' ? ' selected' : '') + '>Expense</option><option value="income"' + (editing && editing.type === 'income' ? ' selected' : '') + '>Income</option></select></label>' +
+    '<label>Category <select id="tx-category">' + (editing && editing.type === 'income' ? '<option value="income" selected>Income</option>' : categoryOptions(editing ? editing.category : 'groceries', false)) + '</select></label>' +
+    '<label>Merchant <input id="tx-merchant" type="text" value="' + (editing ? esc(editing.merchant) : '') + '" placeholder="Merchant" required></label>' +
+    '<label>Amount ($) <input id="tx-amount" type="number" min="0" step="0.01" value="' + (editing ? editing.amount : '') + '" placeholder="0.00" required></label>' +
+    '<label>Note <input id="tx-note" type="text" value="' + (editing ? esc(editing.note || '') : '') + '" placeholder="Optional note"></label>' +
+    '</div><p class="error" id="tx-error" hidden></p>' +
+    '<button class="btn btn-primary" type="submit">' + (editing ? 'Save changes' : 'Add transaction') + '</button> ' +
+    (editing ? '<button class="btn btn-ghost" type="button" id="tx-cancel-edit">Cancel edit</button>' : '') +
+    '</form></div>' +
+    '<div class="card"><h2 class="card-title">Ledger</h2><div class="chart-box"><table class="tx-table">' +
+    '<thead><tr><th>Date</th><th>Merchant</th><th>Category</th><th>Note</th><th class="num">Amount</th><th class="num">Balance</th><th></th></tr></thead><tbody>' +
+    (list.length ? list.map((t) => '<tr><td>' + esc(shortDate(t.date)) + '</td><td>' + esc(t.merchant) + '</td><td>' + esc(t.type === 'income' ? 'Income' : catName(t.category)) + '</td><td class="muted">' + esc(t.note || '') + '</td><td class="num ' + (t.type === 'income' ? 'money-pos' : 'money-neg') + '">' + (t.type === 'income' ? '+' : '−') + money(t.amount) + '</td><td class="num">' + money(balById[t.id]) + '</td><td><button class="btn btn-ghost" data-tx-edit="' + esc(t.id) + '">Edit</button> <button class="btn btn-danger" data-tx-del="' + esc(t.id) + '">Delete</button></td></tr>').join('') : '<tr><td colspan="7" class="muted">No transactions match these filters.</td></tr>') +
+    '</tbody><tfoot><tr><td colspan="4">Totals</td><td class="num">Income ' + money(inc) + '<br>Spending ' + money(exp) + '</td><td class="num">Net ' + money(inc - exp) + '</td><td></td></tr></tfoot>' +
+    '</table></div></div></section>';
 }
 
-function wireTransactions() {
+function wireTransactions(state) {
+  const cat = document.getElementById('tx-filter-cat');
+  const mon = document.getElementById('tx-filter-month');
+  const srch = document.getElementById('tx-filter-search');
+  if (cat) cat.addEventListener('change', () => { txFilter.category = cat.value; render(); });
+  if (mon) mon.addEventListener('change', () => { txFilter.month = mon.value; render(); });
+  if (srch) srch.addEventListener('input', () => { txFilter.search = srch.value; render(); });
   const form = document.getElementById('tx-form');
-  if (form) {
-    form.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const err = document.getElementById('tx-form-error');
-      const setErr = (m) => { if (err) err.textContent = m; };
-      const date = (document.getElementById('tx-date').value || '').trim();
-      const type = document.getElementById('tx-type').value;
-      const category = document.getElementById('tx-category').value;
-      const merchant = (document.getElementById('tx-merchant').value || '').trim();
-      const note = (document.getElementById('tx-note').value || '').trim();
-      const amount = parseFloat(document.getElementById('tx-amount').value);
-      if (!date) return setErr('Pick a date for the transaction.');
-      if (!merchant) return setErr('Enter a merchant name.');
-      if (!Number.isFinite(amount) || amount <= 0) return setErr('Enter an amount greater than $0.');
-      if (type === 'expense' && category === 'income') return setErr('Pick a spending category for an expense.');
-      if (type === 'income' && category !== 'income') return setErr('Income uses the Income category.');
-      if (editingTxId) {
-        state = updateTransaction(state, editingTxId, { date, type, category, merchant, note, amount });
-        editingTxId = null;
-      } else {
-        state = addTransaction(state, { id: nextTransactionId(state), date, type, category, merchant, note, amount });
-      }
-      render();
-    });
-  }
-  const cancel = document.getElementById('tx-cancel');
+  if (form) form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const err = document.getElementById('tx-error');
+    const date = document.getElementById('tx-date').value;
+    const type = document.getElementById('tx-type').value;
+    const category = document.getElementById('tx-category').value;
+    const merchant = document.getElementById('tx-merchant').value.trim();
+    const amount = parseFloat(document.getElementById('tx-amount').value);
+    const note = document.getElementById('tx-note').value.trim();
+    const fail = (msg) => { err.textContent = msg; err.hidden = false; };
+    if (!date) return fail('Please pick a date.');
+    if (!merchant) return fail('Please enter a merchant.');
+    if (!(amount > 0)) return fail('Amount must be greater than $0.');
+    const tx = { date, type, category: type === 'income' ? 'income' : category, merchant, note, amount };
+    if (editingTxId) { updateTransaction(loadState(), editingTxId, tx); editingTxId = null; }
+    else { const s = loadState(); tx.id = nextTransactionId(s); addTransaction(s, tx); }
+    render();
+  });
+  const cancel = document.getElementById('tx-cancel-edit');
   if (cancel) cancel.addEventListener('click', () => { editingTxId = null; render(); });
-
-  const refreshTable = () => {
-    const wrap = document.getElementById('tx-table-wrap');
-    if (wrap) { wrap.innerHTML = txTableHtml(); wireTxRowButtons(); }
-  };
-  const catSel = document.getElementById('tx-filter-category');
-  if (catSel) catSel.addEventListener('change', () => { txFilter.category = catSel.value; refreshTable(); });
-  const monSel = document.getElementById('tx-filter-month');
-  if (monSel) monSel.addEventListener('change', () => { txFilter.month = monSel.value; refreshTable(); });
-  const search = document.getElementById('tx-search');
-  if (search) search.addEventListener('input', () => { txFilter.q = search.value; refreshTable(); });
-  wireTxRowButtons();
-}
-
-function wireTxRowButtons() {
-  document.querySelectorAll('[data-tx-edit]').forEach((b) => {
-    b.addEventListener('click', () => {
-      editingTxId = b.dataset.txEdit;
-      render();
-      const f = document.getElementById('tx-form');
-      if (f) f.scrollIntoView();
-    });
-  });
-  document.querySelectorAll('[data-tx-del]').forEach((b) => {
-    b.addEventListener('click', () => {
-      state = deleteTransaction(state, b.dataset.txDel);
-      if (editingTxId === b.dataset.txDel) editingTxId = null;
-      render();
-    });
-  });
+  document.querySelectorAll('[data-tx-edit]').forEach((b) => b.addEventListener('click', () => { editingTxId = b.dataset.txEdit; render(); }));
+  document.querySelectorAll('[data-tx-del]').forEach((b) => b.addEventListener('click', () => { deleteTransaction(loadState(), b.dataset.txDel); if (editingTxId === b.dataset.txDel) editingTxId = null; render(); }));
 }
 
 // ---------------------------------------------------------------- Budgets
-
-export function renderBudgets() {
-  const spentByCat = categorySpend(state.transactions, CURRENT_MONTH);
-  const status = budgetStatus(effectiveCategories(), spentByCat);
-  let h = `<section class="page"><h1 class="page-title">Budgets</h1><p class="page-sub">November 2026 budgets — ${money0(totalBudget())} planned across ${CATEGORIES.length} categories.</p>`;
-  h += `<p class="muted" id="budget-error" role="alert"></p>`;
-  status.forEach((c) => {
-    const rollover = c.over
-      ? `Over by ${money(-c.remaining)} — covered from savings this month.`
-      : `Rollover: unspent ${money(c.remaining)} carries to December.`;
-    h += `<div class="card"><div class="cat-row"><span class="cat-name">${esc(c.name)}</span><span class="cat-nums">${money(c.spent)} of ${money0(c.budget)} · ${pct(c.pct)}</span>`;
-    if (c.over) h += ` <span class="badge badge-over">Over budget</span>`;
-    h += `</div><div class="bar"><div class="bar-fill${c.over ? ' over' : ''}" style="width:${clamp(c.pct * 100, 0, 100)}%"></div></div>`;
-    h += `<p class="muted">${c.over ? `${money(-c.remaining)} over budget.` : `${money(c.remaining)} left.`} ${esc(rollover)}</p>`;
-    h += `<div class="form-row"><label>Monthly budget ($) <input type="number" id="budget-input-${esc(c.id)}" min="0" step="1" value="${c.budget}"></label><button type="button" class="btn" data-budget-save="${esc(c.id)}">Save budget</button></div></div>`;
-  });
-  h += `</section>`;
-  return h;
+function renderBudgets(state) {
+  const spent = categorySpend(state.transactions, MONTH_KEY);
+  const status = budgetStatus(effectiveCategories(state), spent);
+  const totalSpent = status.reduce((s, c) => s + c.spent, 0);
+  const totalBudget = status.reduce((s, c) => s + c.budget, 0);
+  return '<section class="page">' +
+    '<h1 class="page-title">Budgets — ' + esc(monthName(MONTH_KEY)) + '</h1>' +
+    '<p class="page-sub">Total budget ' + money0(totalBudget) + ' · spent ' + money0(totalSpent) + ' · ' + money0(totalBudget - totalSpent) + ' left.</p>' +
+    '<p class="muted">Unspent money in a category rolls over to next month — it is not lost.</p>' +
+    status.map((c) => '<div class="card"><div class="cat-row"><span class="cat-name">' + esc(c.name) + '</span>' +
+      '<span class="cat-nums">' + money0(c.spent) + ' of ' + money0(c.budget) + ' · ' + pct(c.pct) + ' used</span>' +
+      '<div class="bar"><div class="bar-fill' + (c.over ? ' over' : '') + '" style="width:' + Math.min(100, Math.round(c.pct * 100)) + '%"></div></div></div>' +
+      '<p>' + (c.over ? '<span class="badge badge-over">' + money0(-c.remaining) + ' over budget</span>' : '<span class="badge badge-ok">' + money0(c.remaining) + ' left</span>') +
+      ' <span class="muted">Rollover: ' + (c.remaining > 0 ? money0(c.remaining) + ' rolls to December.' : 'nothing rolls over — this category is over.') + '</span></p>' +
+      '<div class="form-row"><label>Monthly budget ($) <input type="number" min="0" step="1" value="' + c.budget + '" data-budget-input="' + c.id + '"></label>' +
+      '<button class="btn" data-budget-save="' + c.id + '">Save budget</button></div></div>').join('') +
+    '</section>';
 }
 
-function wireBudgets() {
-  document.querySelectorAll('[data-budget-save]').forEach((b) => {
-    b.addEventListener('click', () => {
-      const id = b.dataset.budgetSave;
-      const input = document.getElementById('budget-input-' + id);
-      const err = document.getElementById('budget-error');
-      const amount = input ? parseFloat(input.value) : NaN;
-      if (!Number.isFinite(amount) || amount < 0 || Math.floor(amount) !== amount) {
-        if (err) err.textContent = 'Enter a whole-dollar budget of $0 or more.';
-        return;
-      }
-      state = setBudget(state, id, amount);
-      render();
-    });
-  });
+function wireBudgets(state) {
+  document.querySelectorAll('[data-budget-save]').forEach((b) => b.addEventListener('click', () => {
+    const input = document.querySelector('[data-budget-input="' + b.dataset.budgetSave + '"]');
+    const amount = parseFloat(input.value);
+    if (!(amount >= 0)) return;
+    setBudget(loadState(), b.dataset.budgetSave, Math.round(amount));
+    render();
+  }));
 }
 
 // ---------------------------------------------------------------- Bills
+function renderBills(state) {
+  const total = BILLS.reduce((s, b) => s + b.amount, 0);
+  const next30 = billsDueNext(BILLS, state.paidBills || {}, TODAY, 30);
+  const weeks = monthCalendar(2026, 11);
+  const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const calHtml = '<div class="cal-grid">' +
+    dayNames.map((d) => '<div class="cal-head">' + d + '</div>').join('') +
+    weeks.map((week) => week.map((cell) => {
+      if (!cell.day) return '<div class="cal-cell"></div>';
+      const due = BILLS.filter((b) => b.dueDay === cell.day);
+      const billsHtml = due.map((b) => {
+        const paid = isBillPaid(state, b.id, MONTH_KEY);
+        return paid
+          ? '<span class="cal-bill cal-paid">' + esc(b.name) + ' <span class="badge badge-paid">Paid</span></span>'
+          : '<span class="cal-bill">' + esc(b.name) + ' · ' + money0(b.amount) + '</span>';
+      }).join('');
+      return '<div class="cal-cell"><span class="cal-day">' + cell.day + '</span>' + billsHtml + '</div>';
+    }).join('')).join('') +
+    '</div>';
 
-export function renderBills() {
-  const total = BILLS.reduce((a, b) => a + b.amount, 0);
-  const next30 = billsDueNext(BILLS, paidSet(), TODAY, 30);
-  let h = `<section class="page"><h1 class="page-title">Bills</h1><p class="page-sub">Recurring bills — ${money0(total)} a month. Tap a bill to mark it paid; it stays paid.</p>`;
-  h += `<div class="card"><table class="bill-table"><thead><tr><th>Bill</th><th>Due day</th><th>Category</th><th>Autopay</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>`;
-  BILLS.forEach((b) => {
-    const paid = isBillPaid(state, b.id, CURRENT_MONTH);
-    h += `<tr><td>${esc(b.name)}</td><td>${b.dueDay}</td><td>${esc(catName(b.category))}</td><td>${b.autopay ? 'Yes' : 'No'}</td><td class="num">${money(b.amount)}</td>`;
-    h += `<td><button type="button" class="btn ${paid ? '' : 'btn-primary'}" data-bill-toggle="${esc(b.id)}">${paid ? 'Paid ✓' : 'Mark paid'}</button> <span class="badge ${paid ? 'badge-paid' : 'badge-due'}">${paid ? 'Paid' : 'Unpaid'}</span></td></tr>`;
-  });
-  h += `</tbody></table><p class="muted">Monthly bills total: ${money(total)}</p></div>`;
-  h += `<div class="card"><h2 class="card-title">Next 30 days</h2>`;
-  if (next30.length === 0) {
-    h += `<p class="muted">No bills due in the next 30 days.</p>`;
-  } else {
-    h += `<ul class="upcoming-list">`;
-    next30.forEach((u) => {
-      const paid = isBillPaid(state, u.bill.id, monthKeyOfDue(u.dueDate));
-      h += `<li><span>${esc(u.bill.name)} — due ${esc(shortDate(u.dueDate))} (${u.daysAway} day${u.daysAway === 1 ? '' : 's'})</span><span class="amt">${money(u.bill.amount)}</span> <span class="badge ${paid ? 'badge-paid' : 'badge-due'}">${paid ? 'Paid' : 'Due'}</span></li>`;
-    });
-    h += `</ul>`;
-  }
-  h += `</div></section>`;
-  return h;
+  return '<section class="page">' +
+    '<h1 class="page-title">Bills</h1>' +
+    '<p class="page-sub">Recurring bills for ' + esc(monthName(MONTH_KEY)) + ' — monthly total ' + money0(total) + '.</p>' +
+    '<div class="card"><h2 class="card-title">Recurring bills</h2><div class="chart-box"><table class="bill-table">' +
+    '<thead><tr><th>Bill</th><th>Due day</th><th>Category</th><th>Autopay</th><th class="num">Amount</th><th>Status</th><th></th></tr></thead><tbody>' +
+    BILLS.map((b) => {
+      const paid = isBillPaid(state, b.id, MONTH_KEY);
+      return '<tr><td>' + esc(b.name) + '</td><td>' + b.dueDay + '</td><td>' + esc(catName(b.category)) + '</td><td>' + (b.autopay ? 'Yes' : 'No') + '</td><td class="num">' + money0(b.amount) + '</td><td>' + (paid ? '<span class="badge badge-paid">Paid</span>' : '<span class="badge badge-due">Due</span>') + '</td><td><button class="btn" data-bill-toggle="' + b.id + '">' + (paid ? 'Mark unpaid' : 'Mark paid') + '</button></td></tr>';
+    }).join('') +
+    '</tbody><tfoot><tr><td colspan="4">Monthly bills total</td><td class="num">' + money0(total) + '</td><td colspan="2"></td></tr></tfoot></table></div></div>' +
+    '<div class="card"><h2 class="card-title">Next 30 days</h2>' +
+    (next30.length ? '<ul class="upcoming-list">' + next30.map((u) => '<li><span>' + esc(u.bill.name) + ' · ' + esc(shortDate(u.dueDate)) + (u.paid ? ' <span class="badge badge-paid">Paid</span>' : '') + '</span><span class="amt">' + money0(u.bill.amount) + ' · ' + u.daysAway + 'd</span></li>').join('') + '</ul>' : '<p class="muted">No bills due in the next 30 days.</p>') +
+    '</div>' +
+    '<div class="card"><h2 class="card-title">November 2026 — bill calendar</h2>' + calHtml +
+    '<p class="muted small">Rent is due on the 1st, Gym on the 5th, Electric on the 7th, Streaming on the 9th, Internet on the 12th, Water on the 15th, Mobile plan on the 18th, Car insurance on the 21st. Paid bills are struck through.</p></div>' +
+    '</section>';
 }
 
-function wireBills() {
-  document.querySelectorAll('[data-bill-toggle]').forEach((b) => {
-    b.addEventListener('click', () => {
-      state = toggleBillPaid(state, b.dataset.billToggle, CURRENT_MONTH);
-      render();
-    });
-  });
+function wireBills(state) {
+  document.querySelectorAll('[data-bill-toggle]').forEach((b) => b.addEventListener('click', () => {
+    toggleBillPaid(loadState(), b.dataset.billToggle, MONTH_KEY);
+    render();
+  }));
 }
 
 // ---------------------------------------------------------------- Goals
-
-function goalCardHtml(goal) {
-  const saved = goalSaved(state, goal);
-  const proj = goalProjection({ ...goal, saved });
-  const pctDone = goal.target > 0 ? clamp(saved / goal.target, 0, 1) : 0;
-  const onTrack = proj.onTrack;
-  let h = `<div class="card goal-card"><h2 class="card-title">${esc(goal.name)}</h2>`;
-  h += `<div class="stat-grid"><div class="stat-card"><div class="stat-label">Saved</div><div class="stat-value">${money(saved)}</div><div class="stat-note">of ${money0(goal.target)} goal</div></div>`;
-  h += `<div class="stat-card"><div class="stat-label">Target date</div><div class="stat-value">${esc(monthName(goal.targetDate))}</div><div class="stat-note">Planned ${money0(goal.monthly)}/mo</div></div></div>`;
-  h += `<div class="goal-bar"><div class="bar"><div class="bar-fill" style="width:${Math.round(pctDone * 100)}%"></div></div></div>`;
-  h += `<p>${pct(pctDone)} funded · ${money(goal.target - saved)} to go · <span class="badge ${onTrack ? 'badge-ok' : 'badge-over'}">${onTrack ? 'On track' : 'Behind'}</span></p>`;
-  h += `<p class="muted" id="goal-proj-${esc(goal.id)}">${proj.monthsLeft == null ? 'Add a monthly contribution to see a finish date.' : `At ${money0(goal.monthly)}/mo: ${proj.monthsLeft} month${proj.monthsLeft === 1 ? '' : 's'} to go, finished ${esc(monthName(proj.projectedDate))}. Needs ${money0(proj.monthlyNeeded)}/mo to hit ${esc(monthName(goal.targetDate))}.`}</p>`;
-  h += `<div class="form-row"><label>Add contribution ($) <input type="number" id="contrib-${esc(goal.id)}" min="0.01" step="0.01" placeholder="0.00"></label><button type="button" class="btn btn-primary" data-contrib="${esc(goal.id)}">Add</button></div>`;
-  h += `<p class="muted" id="contrib-error-${esc(goal.id)}" role="alert"></p>`;
-  // Savings Goal Simulator
-  h += `<div class="slider-row"><label for="sim-slider-${esc(goal.id)}">Simulator — monthly contribution: <strong id="sim-value-${esc(goal.id)}">${money0(goal.monthly)}/mo</strong></label>`;
-  h += `<input type="range" id="sim-slider-${esc(goal.id)}" min="0" max="1000" step="25" value="${goal.monthly}" data-sim-goal="${esc(goal.id)}">`;
-  h += `<p class="muted" id="sim-line-${esc(goal.id)}">${simLineText(goal, saved, goal.monthly)}</p></div>`;
-  h += `</div>`;
-  return h;
+function renderGoals(state) {
+  return '<section class="page">' +
+    '<h1 class="page-title">Savings goals</h1>' +
+    '<p class="page-sub">Four goals, tracked against ' + esc(monthName(MONTH_KEY)) + ' figures.</p>' +
+    GOALS.map((g) => {
+      const saved = goalSaved(state, g);
+      const proj = goalProjection(Object.assign({}, g, { saved }));
+      const frac = g.target > 0 ? clamp(saved / g.target, 0, 1) : 0;
+      return '<div class="goal-card" data-goal="' + g.id + '">' +
+        '<h2 class="card-title">' + esc(g.name) + '</h2>' +
+        '<p>' + money0(saved) + ' saved of ' + money0(g.target) + ' · target ' + esc(monthName(g.targetDate)) + ' · ' +
+        (proj.onTrack ? '<span class="badge badge-ok">On track</span>' : '<span class="badge badge-over">Behind</span>') + '</p>' +
+        '<div class="goal-bar"><div class="bar-fill" style="width:' + Math.round(frac * 100) + '%"></div></div>' +
+        '<p class="muted">' + pct(frac) + ' funded · ' + money0(proj.remaining) + ' to go' +
+        (proj.projectedDate ? ' · projected finish ' + esc(monthName(proj.projectedDate)) + ' at ' + money0(g.monthly) + '/mo' : '') + '</p>' +
+        '<div class="form-row"><label>Add contribution ($) <input type="number" min="0" step="1" placeholder="0" data-contrib-input="' + g.id + '"></label>' +
+        '<button class="btn btn-primary" data-contrib-add="' + g.id + '">Add</button></div>' +
+        '<h3>Savings Goal Simulator</h3>' +
+        '<div class="slider-row"><label for="sim-' + g.id + '">Monthly contribution</label>' +
+        '<input type="range" id="sim-' + g.id + '" data-sim="' + g.id + '" min="0" max="1000" step="25" value="' + g.monthly + '">' +
+        '<output id="sim-out-' + g.id + '">' + money0(g.monthly) + '/mo</output></div>' +
+        '<p class="sim-line" data-sim-line="' + g.id + '">' + esc(goalSimLine(g, saved, g.monthly)) + '</p>' +
+        '</div>';
+    }).join('') +
+    '</section>';
 }
 
-function simLineText(goal, saved, monthly) {
-  const months = monthsToGoal(goal.target, saved, monthly);
-  if (months == null) return 'At $0/mo this goal never gets funded — raise the slider to see a finish date.';
-  if (months === 0) return 'Already funded — nothing more needed.';
-  const proj = goalProjection({ ...goal, saved, monthly });
-  const finish = proj.projectedDate ? monthName(proj.projectedDate) : '—';
-  const verdict = proj.onTrack ? 'On track for the target date.' : `Behind — needs ${money0(proj.monthlyNeeded)}/mo to hit ${monthName(goal.targetDate)}.`;
-  return `At ${money0(monthly)}/mo: ${months} month${months === 1 ? '' : 's'} to go, finished ${finish}. ${verdict}`;
-}
-
-export function renderGoals() {
-  let h = `<section class="page"><h1 class="page-title">Goals</h1><p class="page-sub">Four savings goals, with a simulator under each one — drag the slider to see how a different monthly contribution changes the finish date.</p>`;
-  h += `<div class="two-col">`;
-  GOALS.forEach((g) => { h += goalCardHtml(g); });
-  h += `</div></section>`;
-  return h;
-}
-
-function wireGoals() {
-  document.querySelectorAll('[data-contrib]').forEach((b) => {
-    b.addEventListener('click', () => {
-      const id = b.dataset.contrib;
-      const input = document.getElementById('contrib-' + id);
-      const err = document.getElementById('contrib-error-' + id);
-      const amount = input ? parseFloat(input.value) : NaN;
-      if (!Number.isFinite(amount) || amount <= 0) {
-        if (err) err.textContent = 'Enter a contribution greater than $0.';
-        return;
-      }
-      state = addContribution(state, id, amount);
-      render();
-    });
-  });
-  document.querySelectorAll('[data-sim-goal]').forEach((slider) => {
-    slider.addEventListener('input', () => {
-      const id = slider.dataset.simGoal;
-      const goal = GOALS.find((g) => g.id === id);
-      if (!goal) return;
-      const monthly = parseFloat(slider.value) || 0;
-      const saved = goalSaved(state, goal);
-      const valEl = document.getElementById('sim-value-' + id);
-      if (valEl) valEl.textContent = money0(monthly) + '/mo';
-      const line = document.getElementById('sim-line-' + id);
-      if (line) line.textContent = simLineText(goal, saved, monthly);
-    });
-  });
+function wireGoals(state) {
+  document.querySelectorAll('[data-contrib-add]').forEach((b) => b.addEventListener('click', () => {
+    const input = document.querySelector('[data-contrib-input="' + b.dataset.contribAdd + '"]');
+    const amount = parseFloat(input.value);
+    if (!(amount > 0)) return;
+    addContribution(loadState(), b.dataset.contribAdd, amount);
+    render();
+  }));
+  document.querySelectorAll('[data-sim]').forEach((slider) => slider.addEventListener('input', () => {
+    const goal = GOALS.find((g) => g.id === slider.dataset.sim);
+    if (!goal) return;
+    const val = parseFloat(slider.value);
+    const out = document.getElementById('sim-out-' + goal.id);
+    if (out) out.textContent = money0(val) + '/mo';
+    const line = document.querySelector('[data-sim-line="' + goal.id + '"]');
+    if (line) line.textContent = goalSimLine(goal, goalSaved(loadState(), goal), val);
+  }));
 }
 
 // ---------------------------------------------------------------- Reports
-
-export function renderReports() {
+function renderReports(state) {
+  const totals = monthTotals(state.transactions, MONTH_KEY);
+  const spent = categorySpend(state.transactions, MONTH_KEY);
   const trend = sixMonthTrend(MONTHS);
-  const spentByCat = categorySpend(state.transactions, CURRENT_MONTH);
-  const totalSpent = Object.values(spentByCat).reduce((a, v) => a + v, 0);
-  const bar = barChart(trend.map((m) => ({ label: monthShort(m.month), income: m.income, spending: m.spending })), {
-    title: 'Income vs spending — last 6 months',
-    width: 640,
-    height: 300,
-    money,
-  });
-  const parts = effectiveCategories().filter((c) => (spentByCat[c.id] || 0) > 0)
-    .map((c) => ({ label: c.name, value: spentByCat[c.id], color: c.color }));
-  const donut = donutChart(parts, {
-    title: 'Where November money went',
-    width: 300,
-    height: 300,
-    centerLabel: money0(totalSpent),
-    centerSub: 'November spending',
-  });
+  const series = trend.map((t) => ({ label: monthShort(t.month), income: t.income, spending: t.spending }));
+  const parts = CATEGORIES.filter((c) => (spent[c.id] || 0) > 0)
+    .map((c) => ({ label: c.name, value: spent[c.id], color: c.color }))
+    .sort((a, b) => b.value - a.value);
+  const over = budgetStatus(effectiveCategories(state), spent).filter((c) => c.over);
+  const overLines = over.length
+    ? over.map((c) => '<li><span>' + esc(c.name) + ' is over budget by ' + money0(-c.remaining) + '</span><span class="amt">' + pct(c.pct) + ' used</span></li>').join('')
+    : '<li><span>No category is over budget</span><span class="amt">All within budget</span></li>';
   const oct = MONTHS.find((m) => m.month === '2026-10');
   const nov = MONTHS.find((m) => m.month === '2026-11');
-  const mom = oct && nov ? ((nov.spending - oct.spending) / oct.spending) * 100 : 0;
-  const best = [...MONTHS].sort((a, b) => (b.income - b.spending) - (a.income - a.spending))[0];
-  const worst = [...MONTHS].sort((a, b) => (a.income - a.spending) - (b.income - b.spending))[0];
-  const topCat = parts.length ? [...parts].sort((a, b) => b.value - a.value)[0] : null;
-  const overCats = budgetStatus(effectiveCategories(), spentByCat).filter((c) => c.over);
+  const mom = oct && nov ? (nov.spending - oct.spending) / oct.spending : 0;
+  const withSaved = trend.map((t) => ({ ...t, saved: t.income - t.spending }));
+  const best = withSaved.slice().sort((a, b) => b.saved - a.saved)[0];
+  const worst = withSaved.slice().sort((a, b) => a.saved - b.saved)[0];
+  const noteHtml = reportNote ? '<p>' + esc(reportNote) + '</p>' : '';
+  const errHtml = reportError ? '<p class="error">' + esc(reportError) + '</p>' : '';
 
-  let h = `<section class="page"><h1 class="page-title">Reports</h1><p class="page-sub">Six months of income, spending and savings — November 2026 in detail.</p>`;
-  h += `<div class="card"><h2 class="card-title">Income vs spending</h2><div class="chart-box">${bar}</div>`;
-  h += `<p class="muted">November spending ${mom <= 0 ? 'fell' : 'rose'} ${Math.abs(mom).toFixed(1)}% vs October (${money(MONTHS.find((m) => m.month === '2026-10').spending)} → ${money(nov.spending)}).</p></div>`;
-  h += `<div class="two-col"><div class="card"><h2 class="card-title">Spending by category</h2><div class="chart-box">${donut}</div>`;
-  h += `<ul class="legend">`;
-  parts.forEach((p) => {
-    h += `<li><span class="sw" style="background:${esc(p.color)}"></span> ${esc(p.label)} — ${money(p.value)} (${pct(totalSpent > 0 ? p.value / totalSpent : 0)})</li>`;
-  });
-  h += `</ul></div>`;
-  h += `<div class="card"><h2 class="card-title">Insights</h2><ul class="insight-list">`;
-  if (topCat) h += `<li>Biggest category: ${esc(topCat.label)} at ${money(topCat.value)} — ${(totalSpent > 0 ? Math.round((topCat.value / totalSpent) * 100) : 0)}% of November spending.</li>`;
-  if (overCats.length) {
-    h += `<li>Over budget: ${overCats.map((c) => `${esc(c.name)} by ${money(-c.remaining)}`).join('; ')}.</li>`;
-  } else {
-    h += `<li>No category went over budget in November.</li>`;
-  }
-  h += `<li>Best month: ${esc(monthName(best.month))} — saved ${money(best.income - best.spending)}.</li>`;
-  h += `<li>Worst month: ${esc(monthName(worst.month))} — saved ${money(worst.income - worst.spending)}.</li>`;
-  h += `<li>November savings rate: ${pct(monthTotals(state.transactions, CURRENT_MONTH).rate)}.</li>`;
-  h += `</ul></div></div>`;
-
-  h += `<div class="card"><h2 class="card-title">Export &amp; import</h2>`;
-  h += `<p class="muted">Download the whole ledger as JSON, or import a ledger file you exported earlier. Importing replaces the current ledger.</p>`;
-  h += `<div class="form-row"><button type="button" class="btn btn-primary" id="export-btn">Export ledger (JSON)</button>`;
-  h += `<label>Import ledger JSON <input type="file" id="import-input" accept=".json,application/json"></label></div>`;
-  h += `<p class="muted" id="import-status" role="status">${esc(importNote)}</p></div>`;
-  importNote = '';
-  h += `</section>`;
-  return h;
+  return '<section class="page">' +
+    '<h1 class="page-title">Reports — ' + esc(monthName(MONTH_KEY)) + '</h1>' +
+    '<p class="page-sub">Six months of income, spending, and savings for ' + esc(HOUSEHOLD_NAME) + '.</p>' +
+    '<div class="card"><h2 class="card-title">Income vs spending — last 6 months</h2><div class="chart-box">' +
+    barChart(series, { title: 'Income vs spending', width: 640, height: 240, incomeColor: '#2e6b4f', spendingColor: '#b97f24', money: true }) +
+    '</div><ul class="legend"><li><span class="sw" style="background:#2e6b4f"></span>Income</li><li><span class="sw" style="background:#b97f24"></span>Spending</li></ul></div>' +
+    '<div class="two-col">' +
+    '<div class="card"><h2 class="card-title">Where November spending went</h2><div class="chart-box">' +
+    donutChart(parts, { title: 'Spending by category', width: 320, height: 320, centerLabel: money0(totals.spending), centerSub: 'spent in Nov' }) +
+    '</div><ul class="legend">' + parts.map((p) => '<li><span class="sw" style="background:' + p.color + '"></span>' + esc(p.label) + ' ' + money0(p.value) + '</li>').join('') + '</ul></div>' +
+    '<div class="card"><h2 class="card-title">Month over month</h2>' +
+    '<p>November spending ' + money0(nov.spending) + ' vs October ' + money0(oct.spending) + ': <strong>' + (mom < 0 ? '−' : '+') + money(Math.abs(nov.spending - oct.spending)) + ' (' + (mom * 100).toFixed(1) + '%)</strong>.</p>' +
+    '<p>Best month: <strong>' + esc(monthName(best.month)) + '</strong> — saved ' + money0(best.saved) + '.</p>' +
+    '<p>Worst month: <strong>' + esc(monthName(worst.month)) + '</strong> — saved ' + money0(worst.saved) + '.</p>' +
+    '<h3 class="card-title">Top spending insights</h3><ul class="insight-list">' +
+    '<li><span>' + esc(top.label) + ' is the biggest category</span><span class="amt">' + money0(top.value) + ' · ' + pct(top.value / totals.spending) + ' of spending</span></li>' +
+    overLines +
+    '<li><span>Savings rate is ' + pct(totals.rate) + ' — above the 20% target</span><span class="amt">' + money0(totals.saved) + ' saved</span></li>' +
+    '</ul></div></div>' +
+    '<div class="card"><h2 class="card-title">Export / import ledger</h2>' +
+    '<p class="muted">Download the whole ledger as JSON, or import a previously exported file to restore it.</p>' +
+    '<div class="form-row"><button class="btn btn-primary" id="export-btn">Export ledger (JSON)</button>' +
+    '<label>Import ledger JSON <input type="file" id="import-file" accept=".json,application/json"></label></div>' +
+    noteHtml + errHtml +
+    '</div></section>';
 }
 
-function wireReports() {
-  const expBtn = document.getElementById('export-btn');
-  if (expBtn) {
-    expBtn.addEventListener('click', () => {
-      const json = exportLedger(state);
-      const blob = new Blob([json], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'family-ledger-2026-11.json';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      const status = document.getElementById('import-status');
-      if (status) status.textContent = 'Exported family-ledger-2026-11.json — ' + state.transactions.length + ' transactions.';
-    });
-  }
-  const imp = document.getElementById('import-input');
-  if (imp) {
-    imp.addEventListener('change', () => {
-      const file = imp.files && imp.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        const res = importLedger(String(reader.result || ''));
-        const status = document.getElementById('import-status');
-        if (res.ok) {
-          saveState(res.state);
-          importNote = 'Imported ' + res.state.transactions.length + ' transactions.';
-          render();
-        } else if (status) {
-          status.textContent = 'Import failed: ' + (res.error || 'invalid file.');
-        }
-      };
-      reader.onerror = () => {
-        const status = document.getElementById('import-status');
-        if (status) status.textContent = 'Import failed: could not read the file.';
-      };
-      reader.readAsText(file);
-      imp.value = '';
-    });
-  }
+function wireReports(state) {
+  const exp = document.getElementById('export-btn');
+  if (exp) exp.addEventListener('click', () => {
+    const blob = new Blob([exportLedger(loadState())], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'family-ledger-2026-11.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  });
+  const imp = document.getElementById('import-file');
+  if (imp) imp.addEventListener('change', () => {
+    const file = imp.files && imp.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = importLedger(String(reader.result || ''));
+      if (res.ok) {
+        saveState(res.state);
+        reportError = '';
+        reportNote = 'Imported ' + res.state.transactions.length + ' transactions.';
+        render();
+      } else {
+        reportNote = '';
+        reportError = res.error || 'Import failed.';
+        render();
+      }
+    };
+    reader.onerror = () => { reportError = 'Could not read that file.'; reportNote = ''; render(); };
+    reader.readAsText(file);
+  });
 }
 
 // ---------------------------------------------------------------- Planner
+function renderPlanner(state) {
+  const totals = monthTotals(state.transactions, MONTH_KEY);
+  const spent = categorySpend(state.transactions, MONTH_KEY);
+  const actualNeeds = NEEDS_CATS.reduce((s, id) => s + (spent[id] || 0), 0);
+  const actualWants = WANTS_CATS.reduce((s, id) => s + (spent[id] || 0), 0);
+  const split = split5020(plannerIncome, totals.spending, actualNeeds, actualWants);
+  const savingsPct = Math.max(0, 100 - plannerNeedsPct - plannerWantsPct);
+  const wiMax = Math.min(200, spent[wiCategory] || 0);
+  const wiCutClamped = clamp(wiCut, 0, wiMax);
+  const wi = whatIf(plannerIncome, totals.spending, actualNeeds, actualWants, wiCategory, wiCutClamped, spent);
 
-function plannerActuals() {
-  const spentByCat = categorySpend(state.transactions, CURRENT_MONTH);
-  const t = monthTotals(state.transactions, CURRENT_MONTH);
-  const actualNeeds = sumCats(spentByCat, needsCats());
-  const actualWants = sumCats(spentByCat, wantsCats());
-  return { spentByCat, t, actualNeeds, actualWants, actualSavings: t.income - t.spending };
+  return '<section class="page">' +
+    '<h1 class="page-title">Planner — 50/30/20</h1>' +
+    '<p class="page-sub">Needs 50% · wants 30% · savings 20% — compared with actual November spending.</p>' +
+    '<div class="card"><h2 class="card-title">50/30/20 calculator</h2>' +
+    '<div class="form-row"><label>Monthly income ($) <input type="number" id="planner-income" min="0" step="1" value="' + plannerIncome + '"></label></div>' +
+    '<div class="slider-row"><label for="planner-needs">Needs target</label><input type="range" id="planner-needs" min="0" max="80" step="5" value="' + plannerNeedsPct + '"><output id="planner-needs-out">' + plannerNeedsPct + '%</output></div>' +
+    '<div class="slider-row"><label for="planner-wants">Wants target</label><input type="range" id="planner-wants" min="0" max="60" step="5" value="' + plannerWantsPct + '"><output id="planner-wants-out">' + plannerWantsPct + '%</output></div>' +
+    '<div class="planner-grid">' +
+    '<div class="stat-card"><div class="stat-label">Needs — target ' + plannerNeedsPct + '%</div><div class="stat-value" id="planner-needs-target">' + money0(plannerIncome * plannerNeedsPct / 100) + '</div><div class="stat-note">Actual November: ' + money0(actualNeeds) + '</div></div>' +
+    '<div class="stat-card"><div class="stat-label">Wants — target ' + plannerWantsPct + '%</div><div class="stat-value" id="planner-wants-target">' + money0(plannerIncome * plannerWantsPct / 100) + '</div><div class="stat-note">Actual November: ' + money0(actualWants) + '</div></div>' +
+    '<div class="stat-card"><div class="stat-label">Savings — target ' + savingsPct + '%</div><div class="stat-value" id="planner-savings-target">' + money0(plannerIncome * savingsPct / 100) + '</div><div class="stat-note">Actual November: ' + money0(totals.saved) + ' (' + pct(totals.rate) + ')</div></div>' +
+    '</div>' +
+    '<p id="planner-verdict" class="' + verdictClass(split.verdict) + '">' + esc(split.verdict) + '</p>' +
+    '<p class="muted small">Needs = housing, groceries, transport, utilities, health. Wants = dining, entertainment, clothing, kids, household.</p></div>' +
+    '<div class="card"><h2 class="card-title">What if I spend less?</h2>' +
+    '<div class="form-row"><label>Category <select id="wi-cat">' + categoryOptions(wiCategory, false) + '</select></label></div>' +
+    '<div class="slider-row"><label for="wi-cut">Monthly cut</label><input type="range" id="wi-cut" min="0" max="' + wiMax + '" step="5" value="' + wiCutClamped + '"><output id="wi-cut-out">' + money0(wiCutClamped) + '</output></div>' +
+    '<p class="muted small" id="wi-max-note">You can cut at most ' + money0(wiMax) + ' — that is all ' + esc(catName(wiCategory)) + ' spent in November.</p>' +
+    '<div id="wi-results">' +
+    '<p>New monthly spending <strong>' + money0(wi.newSpending) + '</strong></p>' +
+    '<p>New monthly saving <strong>' + money0(wi.newSaved) + '</strong></p>' +
+    '<p>New savings rate <strong>' + pct(wi.newRate) + '</strong></p>' +
+    '<p>You would save <strong>' + money0(wi.annualSaved) + ' a year</strong></p>' +
+    '</div>' +
+    '<p id="wi-verdict" class="' + verdictClass(wi.verdict) + '">' + esc(wi.verdict) + '</p></div>' +
+    '</section>';
 }
 
-function plannerSummaryHtml() {
-  const income = plannerIncome;
-  const { t, actualNeeds, actualWants, actualSavings } = plannerActuals();
-  const needsTarget = (income * plannerNeedsPct) / 100;
-  const wantsTarget = (income * plannerWantsPct) / 100;
-  const savingsTarget = (income * plannerSavingsPct) / 100;
-  const split = split5020(income, t.spending, actualNeeds, actualWants);
-  let h = `<div class="planner-grid">`;
-  h += `<div class="stat-card"><div class="stat-label">Needs — target ${plannerNeedsPct}%</div><div class="stat-value" id="planner-needs-target">${money(needsTarget)}</div><div class="stat-note">Actual November: ${money(actualNeeds)}</div></div>`;
-  h += `<div class="stat-card"><div class="stat-label">Wants — target ${plannerWantsPct}%</div><div class="stat-value" id="planner-wants-target">${money(wantsTarget)}</div><div class="stat-note">Actual November: ${money(actualWants)}</div></div>`;
-  h += `<div class="stat-card"><div class="stat-label">Savings — target ${plannerSavingsPct}%</div><div class="stat-value" id="planner-savings-target">${money(savingsTarget)}</div><div class="stat-note">Actual November: ${money(actualSavings)}</div></div>`;
-  h += `</div>`;
-  h += `<p class="verdict ${split.verdict === 'on-track' ? 'verdict-good' : 'verdict-warn'}" id="planner-verdict">${esc(verdictText(split.verdict))}</p>`;
-  h += `<p class="muted">Needs = housing, groceries, transport, utilities, health. Wants = dining, entertainment, clothing, kids, household. Actuals are real November 2026 spending.</p>`;
-  return h;
+function updatePlannerLive(state) {
+  const totals = monthTotals(state.transactions, MONTH_KEY);
+  const spent = categorySpend(state.transactions, MONTH_KEY);
+  const actualNeeds = NEEDS_CATS.reduce((s, id) => s + (spent[id] || 0), 0);
+  const actualWants = WANTS_CATS.reduce((s, id) => s + (spent[id] || 0), 0);
+  const split = split5020(plannerIncome, totals.spending, actualNeeds, actualWants);
+  const savingsPct = Math.max(0, 100 - plannerNeedsPct - plannerWantsPct);
+  const set = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
+  set('planner-needs-out', plannerNeedsPct + '%');
+  set('planner-wants-out', plannerWantsPct + '%');
+  set('planner-needs-target', money0(plannerIncome * plannerNeedsPct / 100));
+  set('planner-wants-target', money0(plannerIncome * plannerWantsPct / 100));
+  set('planner-savings-target', money0(plannerIncome * savingsPct / 100));
+  const v = document.getElementById('planner-verdict');
+  if (v) { v.textContent = split.verdict; v.className = verdictClass(split.verdict); }
 }
 
-export function renderPlanner() {
-  let h = `<section class="page"><h1 class="page-title">Planner — 50/30/20</h1><p class="page-sub">Split your income into needs, wants and savings, then compare with what November actually cost.</p>`;
-  h += `<div class="card"><div class="form-row"><label>Monthly income ($) <input type="number" id="planner-income" min="0" step="1" value="${plannerIncome}"></label></div>`;
-  h += `<div class="slider-row"><label for="planner-needs-pct">Needs: <strong id="planner-needs-pct-val">${plannerNeedsPct}%</strong></label><input type="range" id="planner-needs-pct" min="0" max="100" step="1" value="${plannerNeedsPct}"></div>`;
-  h += `<div class="slider-row"><label for="planner-wants-pct">Wants: <strong id="planner-wants-pct-val">${plannerWantsPct}%</strong></label><input type="range" id="planner-wants-pct" min="0" max="100" step="1" value="${plannerWantsPct}"></div>`;
-  h += `<div class="slider-row"><label for="planner-savings-pct">Savings: <strong id="planner-savings-pct-val">${plannerSavingsPct}%</strong></label><input type="range" id="planner-savings-pct" min="0" max="100" step="1" value="${plannerSavingsPct}"></div>`;
-  h += `<div id="planner-summary">${plannerSummaryHtml()}</div></div>`;
-  h += `</section>`;
-  return h;
-}
-
-function updatePlannerDom() {
-  const summary = document.getElementById('planner-summary');
-  if (summary) summary.innerHTML = plannerSummaryHtml();
-  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v + '%'; };
-  setVal('planner-needs-pct-val', plannerNeedsPct);
-  setVal('planner-wants-pct-val', plannerWantsPct);
-  setVal('planner-savings-pct-val', plannerSavingsPct);
-  const setSlider = (id, v) => { const el = document.getElementById(id); if (el) el.value = String(v); };
-  setSlider('planner-needs-pct', plannerNeedsPct);
-  setSlider('planner-wants-pct', plannerWantsPct);
-  setSlider('planner-savings-pct', plannerSavingsPct);
-}
-
-function wirePlanner() {
-  const incomeInput = document.getElementById('planner-income');
-  if (incomeInput) {
-    incomeInput.addEventListener('input', () => {
-      const v = parseFloat(incomeInput.value);
-      if (Number.isFinite(v) && v >= 0) { plannerIncome = v; updatePlannerDom(); }
-    });
+function updateWhatIfLive(state) {
+  const totals = monthTotals(state.transactions, MONTH_KEY);
+  const spent = categorySpend(state.transactions, MONTH_KEY);
+  const actualNeeds = NEEDS_CATS.reduce((s, id) => s + (spent[id] || 0), 0);
+  const actualWants = WANTS_CATS.reduce((s, id) => s + (spent[id] || 0), 0);
+  const max = Math.min(200, spent[wiCategory] || 0);
+  const slider = document.getElementById('wi-cut');
+  if (slider) {
+    slider.max = String(max);
+    if (wiCut > max) { wiCut = max; slider.value = String(max); }
   }
-  const rebalance = (changed) => {
-    plannerNeedsPct = clamp(plannerNeedsPct, 0, 100);
-    plannerWantsPct = clamp(plannerWantsPct, 0, 100);
-    if (plannerNeedsPct + plannerWantsPct > 100) {
-      if (changed === 'needs') plannerWantsPct = 100 - plannerNeedsPct;
-      else plannerNeedsPct = 100 - plannerWantsPct;
-    }
-    plannerSavingsPct = 100 - plannerNeedsPct - plannerWantsPct;
-    updatePlannerDom();
-  };
-  const needs = document.getElementById('planner-needs-pct');
-  if (needs) needs.addEventListener('input', () => { plannerNeedsPct = parseInt(needs.value, 10) || 0; rebalance('needs'); });
-  const wants = document.getElementById('planner-wants-pct');
-  if (wants) wants.addEventListener('input', () => { plannerWantsPct = parseInt(wants.value, 10) || 0; rebalance('wants'); });
-  const savings = document.getElementById('planner-savings-pct');
-  if (savings) {
-    savings.addEventListener('input', () => {
-      plannerSavingsPct = parseInt(savings.value, 10) || 0;
-      plannerSavingsPct = clamp(plannerSavingsPct, 0, 100 - plannerNeedsPct);
-      plannerWantsPct = 100 - plannerNeedsPct - plannerSavingsPct;
-      updatePlannerDom();
-    });
-  }
+  const cut = clamp(wiCut, 0, max);
+  const wi = whatIf(plannerIncome, totals.spending, actualNeeds, actualWants, wiCategory, cut, spent);
+  const out = document.getElementById('wi-cut-out');
+  if (out) out.textContent = money0(cut);
+  const note = document.getElementById('wi-max-note');
+  if (note) note.textContent = 'You can cut at most ' + money0(max) + ' — that is all ' + catName(wiCategory) + ' spent in November.';
+  const res = document.getElementById('wi-results');
+  if (res) res.innerHTML =
+    '<p>New monthly spending <strong>' + money0(wi.newSpending) + '</strong></p>' +
+    '<p>New monthly saving <strong>' + money0(wi.newSaved) + '</strong></p>' +
+    '<p>New savings rate <strong>' + pct(wi.newRate) + '</strong></p>' +
+    '<p>You would save <strong>' + money0(wi.annualSaved) + ' a year</strong></p>';
+  const v = document.getElementById('wi-verdict');
+  if (v) { v.textContent = wi.verdict; v.className = verdictClass(wi.verdict); }
 }
 
-// ---------------------------------------------------------------- Debt Planner
+function wirePlanner(state) {
+  const income = document.getElementById('planner-income');
+  if (income) income.addEventListener('input', () => { plannerIncome = parseFloat(income.value) || 0; updatePlannerLive(state); updateWhatIfLive(state); });
+  const needs = document.getElementById('planner-needs');
+  if (needs) needs.addEventListener('input', () => { plannerNeedsPct = parseFloat(needs.value) || 0; updatePlannerLive(state); });
+  const wants = document.getElementById('planner-wants');
+  if (wants) wants.addEventListener('input', () => { plannerWantsPct = parseFloat(wants.value) || 0; updatePlannerLive(state); });
+  const cat = document.getElementById('wi-cat');
+  if (cat) cat.addEventListener('change', () => { wiCategory = cat.value; updateWhatIfLive(state); });
+  const cut = document.getElementById('wi-cut');
+  if (cut) cut.addEventListener('input', () => { wiCut = parseFloat(cut.value) || 0; updateWhatIfLive(state); });
+}
 
-function debtResultsHtml() {
+// ---------------------------------------------------------------- Debts
+function renderDebts(state) {
   const debts = state.debts || [];
-  if (debts.length === 0) return '';
-  const res = debtPayoff(debts, debtExtra);
-  const fmtStrategy = (s) => {
-    if (s.neverPaysOff || s.months == null) {
-      return `<p><strong>Never pays off</strong> — the minimum payments do not cover monthly interest. Raise the extra payment.</p>`;
-    }
-    return `<p>Payoff order: ${s.order.map((n) => esc(n)).join(' → ')}</p><p>Debt-free in <strong>${s.months} month${s.months === 1 ? '' : 's'}</strong></p><p>Total interest: <strong>${money(s.totalInterest)}</strong></p><p>Total paid: <strong>${money(s.totalPaid)}</strong></p>`;
-  };
-  let h = `<div class="two-col">`;
-  h += `<div class="card"><h2 class="card-title">Snowball — smallest balance first</h2><div id="snowball-result">${fmtStrategy(res.snowball)}</div></div>`;
-  h += `<div class="card"><h2 class="card-title">Avalanche — highest APR first</h2><div id="avalanche-result">${fmtStrategy(res.avalanche)}</div></div>`;
-  h += `</div>`;
-  const bothFinite = res.snowball.months != null && res.avalanche.months != null && !res.snowball.neverPaysOff && !res.avalanche.neverPaysOff;
-  if (bothFinite && (res.snowball.totalInterest !== res.avalanche.totalInterest || res.snowball.months !== res.avalanche.months)) {
-    const saveInterest = res.snowball.totalInterest - res.avalanche.totalInterest;
-    const saveMonths = res.snowball.months - res.avalanche.months;
-    const bits = [];
-    if (saveInterest > 0) bits.push(`save ${money(saveInterest)} in interest`);
-    if (saveMonths > 0) bits.push(`finish ${saveMonths} month${saveMonths === 1 ? '' : 's'} sooner`);
-    if (saveInterest < 0) bits.push(`pay ${money(-saveInterest)} more in interest`);
-    if (saveMonths < 0) bits.push(`take ${-saveMonths} month${saveMonths === -1 ? '' : 's'} longer`);
-    h += `<p class="verdict ${saveInterest >= 0 && saveMonths >= 0 ? 'verdict-good' : 'verdict-warn'}" id="debt-save-line">With avalanche you ${bits.join(' and ')} than with snowball.</p>`;
-  } else if (bothFinite) {
-    h += `<p class="verdict verdict-good" id="debt-save-line">Both plans finish at the same time — pick whichever keeps you motivated.</p>`;
-  }
-  if (res.snowball.neverPaysOff || res.avalanche.neverPaysOff) {
-    h += `<p class="verdict verdict-warn" id="debt-warning">Warning: with these minimums, at least one debt never pays off — the minimum does not cover its monthly interest. Raise the extra payment or the minimum payment.</p>`;
-  }
-  return h;
-}
-
-export function renderDebts() {
-  const debts = state.debts || [];
+  const result = debtPayoff(debts, extraPayment);
   const editing = editingDebtId ? debts.find((d) => d.id === editingDebtId) : null;
-  let h = `<section class="page"><h1 class="page-title">Debt Planner</h1>`;
-  h += `<p class="page-sub">Snowball vs avalanche — see which payoff order costs less. The 3 debts below are examples to try the planner with; they are not part of the November ledger totals.</p>`;
-
-  h += `<div class="card"><h2 class="card-title">${editing ? 'Edit debt' : 'Add a debt'}</h2>`;
-  h += `<form id="debt-form"><div class="form-grid">`;
-  h += `<label>Debt name <input type="text" id="debt-name" value="${editing ? esc(editing.name) : ''}" placeholder="e.g. Credit card"></label>`;
-  h += `<label>Balance ($) <input type="number" id="debt-balance" min="0.01" step="0.01" value="${editing ? esc(String(editing.balance)) : ''}" placeholder="0.00"></label>`;
-  h += `<label>APR (%) <input type="number" id="debt-apr" min="0" step="0.01" value="${editing ? esc(String(editing.apr)) : ''}" placeholder="0.0"></label>`;
-  h += `<label>Minimum payment ($/mo) <input type="number" id="debt-minimum" min="0.01" step="0.01" value="${editing ? esc(String(editing.minimum)) : ''}" placeholder="0.00"></label>`;
-  h += `</div><div class="form-row"><button type="submit" class="btn btn-primary" id="debt-add-btn">${editing ? 'Save changes' : 'Add debt'}</button>`;
-  if (editing) h += ` <button type="button" class="btn btn-ghost" id="debt-cancel-btn">Cancel</button>`;
-  h += `</div><p class="muted" id="debt-form-error" role="alert"></p></form></div>`;
-
-  if (debts.length === 0) {
-    h += `<div class="card"><p>No debts yet — add one above to see your payoff plan.</p></div>`;
-  } else {
-    h += `<div class="card"><h2 class="card-title">Your debts</h2><table class="bill-table"><thead><tr><th>Debt</th><th class="num">Balance</th><th class="num">APR</th><th class="num">Minimum/mo</th><th class="num">Monthly interest</th><th></th></tr></thead><tbody>`;
-    debts.forEach((d) => {
-      const monthlyInterest = (d.balance * d.apr) / 100 / 12;
-      h += `<tr><td>${esc(d.name)}</td><td class="num">${money(d.balance)}</td><td class="num">${d.apr}%</td><td class="num">${money(d.minimum)}</td><td class="num">${money(monthlyInterest)}</td>`;
-      h += `<td class="num"><button type="button" class="btn btn-ghost" data-debt-edit="${esc(d.id)}">Edit</button> <button type="button" class="btn btn-ghost" data-debt-del="${esc(d.id)}">Delete</button></td></tr>`;
-    });
-    h += `</tbody></table></div>`;
-
-    h += `<div class="card"><h2 class="card-title">Extra payment</h2>`;
-    h += `<div class="form-row"><label>Extra payment per month ($) <input type="number" id="debt-extra" min="0" step="1" value="${debtExtra}"></label></div>`;
-    h += `<p class="muted">On top of the minimums — applied to one debt at a time, plus any minimums freed up as debts are paid off.</p></div>`;
-    h += `<div id="debt-results">${debtResultsHtml()}</div>`;
+  const strategyCard = (label, s) => {
+    if (!debts.length) return '';
+    if (s.neverPaysOff) return '<div class="stat-card"><div class="stat-label">' + label + '</div><p class="error">Never pays off — the minimum payments do not cover monthly interest.</p></div>';
+    return '<div class="stat-card"><div class="stat-label">' + label + '</div>' +
+      '<p>Order: ' + s.order.map(esc).join(' → ') + '</p>' +
+      '<p>Debt-free in <strong>' + s.months + ' months</strong></p>' +
+      '<p>Total interest <strong>' + money(s.totalInterest) + '</strong></p>' +
+      '<p>Total paid <strong>' + money(s.totalPaid) + '</strong></p></div>';
+  };
+  let saveLine = '';
+  if (debts.length && !result.snowball.neverPaysOff && !result.avalanche.neverPaysOff &&
+      (result.avalanche.totalInterest !== result.snowball.totalInterest || result.avalanche.months !== result.snowball.months)) {
+    const savedInt = result.snowball.totalInterest - result.avalanche.totalInterest;
+    const savedMonths = result.snowball.months - result.avalanche.months;
+    if (savedInt > 0 || savedMonths > 0) {
+      saveLine = '<p>You save <strong>' + money(Math.max(0, savedInt)) + '</strong> and <strong>' + Math.max(0, savedMonths) + ' months</strong> with avalanche.</p>';
+    }
   }
-  h += `</section>`;
-  return h;
+  const warn = result.snowball.neverPaysOff || result.avalanche.neverPaysOff
+    ? '<p class="error">Warning: on at least one debt the minimum payment does not cover the monthly interest, so that debt never pays off. Raise the extra payment or the minimum to fix it.</p>' : '';
+
+  return '<section class="page">' +
+    '<h1 class="page-title">Debt Planner</h1>' +
+    '<p class="page-sub">The 3 debts below are examples to try the planner with — they are not part of the November ledger totals.</p>' +
+    '<div class="card"><h2 class="card-title">' + (editing ? 'Edit debt' : 'Add a debt') + '</h2>' +
+    '<form id="debt-form"><div class="form-grid">' +
+    '<label>Name <input id="debt-name" type="text" value="' + (editing ? esc(editing.name) : '') + '" placeholder="e.g. Credit card" required></label>' +
+    '<label>Balance ($) <input id="debt-balance" type="number" min="0" step="0.01" value="' + (editing ? editing.balance : '') + '" required></label>' +
+    '<label>APR (%) <input id="debt-apr" type="number" min="0" step="0.1" value="' + (editing ? editing.apr : '') + '" required></label>' +
+    '<label>Minimum payment ($/mo) <input id="debt-min" type="number" min="0" step="0.01" value="' + (editing ? editing.minimum : '') + '" required></label>' +
+    '</div><p class="error" id="debt-error" hidden></p>' +
+    '<button class="btn btn-primary" type="submit">' + (editing ? 'Save changes' : 'Add debt') + '</button> ' +
+    (editing ? '<button class="btn btn-ghost" type="button" id="debt-cancel-edit">Cancel edit</button>' : '') +
+    '</form></div>' +
+    (debts.length ? '<div class="card"><h2 class="card-title">Your debts</h2><div class="chart-box"><table class="bill-table">' +
+      '<thead><tr><th>Name</th><th class="num">Balance</th><th class="num">APR</th><th class="num">Minimum/mo</th><th></th></tr></thead><tbody>' +
+      debts.map((d) => '<tr><td>' + esc(d.name) + '</td><td class="num">' + money(d.balance) + '</td><td class="num">' + d.apr + '%</td><td class="num">' + money(d.minimum) + '</td><td><button class="btn btn-ghost" data-debt-edit="' + esc(d.id) + '">Edit</button> <button class="btn btn-danger" data-debt-del="' + esc(d.id) + '">Delete</button></td></tr>').join('') +
+      '</tbody></table></div></div>' +
+      '<div class="card"><h2 class="card-title">Payoff plan</h2>' +
+      '<div class="form-row"><label>Extra payment per month ($) <input type="number" id="debt-extra" min="0" step="1" value="' + extraPayment + '"></label></div>' +
+      '<div class="planner-grid">' + strategyCard('Snowball — smallest balance first', result.snowball) + strategyCard('Avalanche — highest APR first', result.avalanche) + '</div>' +
+      saveLine + warn + '</div>'
+      : '<div class="card"><h2 class="card-title">No debts yet</h2><p class="muted">Add a debt above to see the snowball-vs-avalanche payoff plan.</p></div>') +
+    '</section>';
 }
 
-function wireDebts() {
+function wireDebts(state) {
   const form = document.getElementById('debt-form');
-  if (form) {
-    form.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const err = document.getElementById('debt-form-error');
-      const setErr = (m) => { if (err) err.textContent = m; };
-      const name = (document.getElementById('debt-name').value || '').trim();
-      const balance = parseFloat(document.getElementById('debt-balance').value);
-      const apr = parseFloat(document.getElementById('debt-apr').value);
-      const minimum = parseFloat(document.getElementById('debt-minimum').value);
-      if (!name) return setErr('Give the debt a name.');
-      if (!Number.isFinite(balance) || balance <= 0) return setErr('Enter a balance greater than $0.');
-      if (!Number.isFinite(apr) || apr < 0) return setErr('Enter an APR of 0% or more.');
-      if (!Number.isFinite(minimum) || minimum <= 0) return setErr('Enter a minimum payment greater than $0.');
-      if (editingDebtId) {
-        state = updateDebt(state, editingDebtId, { name, balance, apr, minimum });
-        editingDebtId = null;
-      } else {
-        state = addDebt(state, { name, balance, apr, minimum });
-      }
-      render();
-    });
-  }
-  const cancel = document.getElementById('debt-cancel-btn');
+  if (form) form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const err = document.getElementById('debt-error');
+    const name = document.getElementById('debt-name').value.trim();
+    const balance = parseFloat(document.getElementById('debt-balance').value);
+    const apr = parseFloat(document.getElementById('debt-apr').value);
+    const minimum = parseFloat(document.getElementById('debt-min').value);
+    const fail = (msg) => { err.textContent = msg; err.hidden = false; };
+    if (!name) return fail('Please enter a debt name.');
+    if (!(balance > 0)) return fail('Balance must be greater than $0.');
+    if (!(apr >= 0)) return fail('APR must be 0 or more.');
+    if (!(minimum > 0)) return fail('Minimum payment must be greater than $0.');
+    const debt = { name, balance, apr, minimum };
+    if (editingDebtId) { updateDebt(loadState(), editingDebtId, debt); editingDebtId = null; }
+    else { addDebt(loadState(), debt); }
+    render();
+  });
+  const cancel = document.getElementById('debt-cancel-edit');
   if (cancel) cancel.addEventListener('click', () => { editingDebtId = null; render(); });
-
-  document.querySelectorAll('[data-debt-edit]').forEach((b) => {
-    b.addEventListener('click', () => {
-      editingDebtId = b.dataset.debtEdit;
-      render();
-      const f = document.getElementById('debt-form');
-      if (f) f.scrollIntoView();
-    });
-  });
-  document.querySelectorAll('[data-debt-del]').forEach((b) => {
-    b.addEventListener('click', () => {
-      state = deleteDebt(state, b.dataset.debtDel);
-      if (editingDebtId === b.dataset.debtDel) editingDebtId = null;
-      render();
-    });
-  });
+  document.querySelectorAll('[data-debt-edit]').forEach((b) => b.addEventListener('click', () => { editingDebtId = b.dataset.debtEdit; render(); }));
+  document.querySelectorAll('[data-debt-del]').forEach((b) => b.addEventListener('click', () => { deleteDebt(loadState(), b.dataset.debtDel); if (editingDebtId === b.dataset.debtDel) editingDebtId = null; render(); }));
   const extra = document.getElementById('debt-extra');
-  if (extra) {
-    extra.addEventListener('input', () => {
-      const v = parseFloat(extra.value);
-      debtExtra = Number.isFinite(v) && v >= 0 ? v : 0;
-      const box = document.getElementById('debt-results');
-      if (box) box.innerHTML = debtResultsHtml();
-    });
-  }
+  if (extra) extra.addEventListener('input', () => { extraPayment = parseFloat(extra.value) || 0; render(); });
+}
+
+// ---------------------------------------------------------------- Subscriptions
+function renderSubscriptions(state) {
+  const totals = monthTotals(state.transactions, MONTH_KEY);
+  const cancelled = state.cancelledSubs || {};
+  const st = subscriptionTotals(SUBSCRIPTIONS, cancelled);
+  const share = totals.spending > 0 ? st.monthly / totals.spending : 0;
+  const safeDrive = SUBSCRIPTIONS.find((s) => s.name === 'SafeDrive Insurance');
+  const safeAnnual = safeDrive ? safeDrive.amount * 12 : 0;
+  return '<section class="page">' +
+    '<h1 class="page-title">Subscriptions</h1>' +
+    '<p class="page-sub">Every recurring charge in one place — all five already appear in the November ledger. Try cancelling one to see what you would save next year; this is a what-if, it does not change November&#39;s actuals.</p>' +
+    '<div class="stat-grid">' +
+    '<div class="stat-card"><div class="stat-label">Monthly total</div><div class="stat-value">' + money0(st.monthly) + '</div><div class="stat-note">' + st.activeCount + ' active of ' + SUBSCRIPTIONS.length + '</div></div>' +
+    '<div class="stat-card"><div class="stat-label">Annual total</div><div class="stat-value">' + money0(st.annual) + '</div><div class="stat-note">All five subscriptions</div></div>' +
+    '<div class="stat-card"><div class="stat-label">Potential yearly saving</div><div class="stat-value money-pos">' + money0(st.potentialSavingsAnnual) + '</div><div class="stat-note">' + (st.cancelledCount ? st.cancelledCount + ' cancelled (what-if)' : 'Cancel one below to see your saving') + '</div></div>' +
+    '</div>' +
+    '<div class="card"><h2 class="card-title">Recurring charges</h2><div class="chart-box"><table class="bill-table">' +
+    '<thead><tr><th>Name</th><th>Category</th><th class="num">Monthly</th><th class="num">Annual</th><th>Since</th><th></th></tr></thead><tbody>' +
+    SUBSCRIPTIONS.map((s) => {
+      const isCancelled = !!cancelled[s.id];
+      return '<tr' + (isCancelled ? ' class="muted"' : '') + '><td>' + esc(s.name) + (isCancelled ? ' <span class="badge">Cancelled — what-if</span>' : '') + '<br><span class="muted small">' + esc(s.note) + '</span></td>' +
+        '<td>' + esc(catName(s.category)) + '</td>' +
+        '<td class="num">' + money0(s.amount) + '</td>' +
+        '<td class="num">' + money0(s.amount * 12) + '</td>' +
+        '<td>' + esc(s.since) + '</td>' +
+        '<td><button class="btn' + (isCancelled ? '' : ' btn-danger') + '" data-sub-toggle="' + esc(s.id) + '">' + (isCancelled ? 'Keep' : 'Cancel') + '</button></td></tr>';
+    }).join('') +
+    '</tbody></table></div>' +
+    '<p>Subscriptions are ' + money0(st.monthly) + '/mo — ' + pct(share) + ' of November spending. SafeDrive Insurance alone is ' + money0(safeAnnual) + ' a year.</p>' +
+    '<p class="muted small">Active subscriptions still cost ' + money0(st.activeMonthly) + '/mo (' + money0(st.activeAnnual) + '/yr). Cancelling here is a what-if only — November&#39;s actual spending of ' + money0(totals.spending) + ' does not change.</p></div>' +
+    '</section>';
+}
+
+function wireSubscriptions(state) {
+  document.querySelectorAll('[data-sub-toggle]').forEach((b) => b.addEventListener('click', () => {
+    toggleSubscription(loadState(), b.dataset.subToggle);
+    render();
+  }));
 }

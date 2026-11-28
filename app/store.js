@@ -1,20 +1,46 @@
-import { CATEGORIES, TRANSACTIONS, BILLS, GOALS, DEBTS, CURRENT_MONTH } from './data.js';
+// store.js — state, localStorage load/save, add/edit/delete, month helpers,
+// debts, subscriptions, export/import. Imports data.js only. No DOM.
+// Every mutator takes state, returns a NEW state, and saves.
 
-export { BILLS, GOALS };
+import {
+  CATEGORIES,
+  TRANSACTIONS,
+  BILLS,
+  GOALS,
+  DEBTS,
+  SUBSCRIPTIONS,
+  CURRENT_MONTH,
+} from './data.js';
 
 export const STORAGE_KEY = 'family-ledger-v1';
 
-function getStorage() {
-  try {
-    if (typeof globalThis !== 'undefined' && globalThis.localStorage) return globalThis.localStorage;
-  } catch (_e) {
-    return null;
-  }
-  return null;
+// Re-exported for views that need the seed tables.
+export { BILLS, GOALS, SUBSCRIPTIONS };
+
+function cloneTx(tx) {
+  return { ...tx };
 }
 
-function clone(value) {
-  return JSON.parse(JSON.stringify(value));
+function cloneDebt(debt) {
+  return { ...debt };
+}
+
+function budgetsFromCategories() {
+  const budgets = {};
+  for (const cat of CATEGORIES) budgets[cat.id] = cat.budget;
+  return budgets;
+}
+
+export function seedState() {
+  return {
+    transactions: TRANSACTIONS.map(cloneTx),
+    budgets: budgetsFromCategories(),
+    paidBills: { 'b03|2026-11': true },
+    goalExtra: { g01: 150 },
+    debts: DEBTS.map(cloneDebt),
+    month: CURRENT_MONTH,
+    cancelledSubs: {},
+  };
 }
 
 function isPlainObject(v) {
@@ -27,7 +53,6 @@ function validTransaction(tx) {
     typeof tx.date === 'string' &&
     (tx.type === 'income' || tx.type === 'expense') &&
     typeof tx.category === 'string' &&
-    tx.category.length > 0 &&
     typeof tx.amount === 'number' &&
     Number.isFinite(tx.amount)
   );
@@ -37,190 +62,165 @@ function validDebt(d) {
   return (
     isPlainObject(d) &&
     typeof d.name === 'string' &&
-    d.name.length > 0 &&
-    typeof d.balance === 'number' &&
-    Number.isFinite(d.balance) &&
-    d.balance >= 0 &&
-    typeof d.apr === 'number' &&
-    Number.isFinite(d.apr) &&
-    d.apr >= 0 &&
-    typeof d.minimum === 'number' &&
-    Number.isFinite(d.minimum) &&
-    d.minimum >= 0
+    typeof d.balance === 'number' && Number.isFinite(d.balance) && d.balance >= 0 &&
+    typeof d.apr === 'number' && Number.isFinite(d.apr) && d.apr >= 0 &&
+    typeof d.minimum === 'number' && Number.isFinite(d.minimum) && d.minimum >= 0
   );
 }
 
-export function seedState() {
-  const budgets = {};
-  for (const cat of CATEGORIES) budgets[cat.id] = cat.budget;
-  return {
-    transactions: clone(TRANSACTIONS),
-    budgets,
-    paidBills: {},
-    goalExtra: {},
-    debts: clone(DEBTS),
-    month: CURRENT_MONTH,
-  };
+function validBudgets(b) {
+  if (!isPlainObject(b)) return false;
+  return Object.values(b).every(
+    (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0,
+  );
+}
+
+// Merge a stored state over the seed, replacing any missing/invalid piece.
+function mergeState(stored) {
+  const seed = seedState();
+  if (!isPlainObject(stored)) return seed;
+  const out = { ...seed };
+  if (Array.isArray(stored.transactions) && stored.transactions.every(validTransaction)) {
+    out.transactions = stored.transactions.map(cloneTx);
+  }
+  if (validBudgets(stored.budgets)) {
+    out.budgets = { ...seed.budgets, ...stored.budgets };
+  }
+  if (isPlainObject(stored.paidBills)) out.paidBills = { ...stored.paidBills };
+  if (isPlainObject(stored.goalExtra)) out.goalExtra = { ...stored.goalExtra };
+  if (Array.isArray(stored.debts) && stored.debts.every(validDebt)) {
+    out.debts = stored.debts.map(cloneDebt);
+  }
+  if (typeof stored.month === 'string' && /^\d{4}-\d{2}$/.test(stored.month)) {
+    out.month = stored.month;
+  }
+  if (isPlainObject(stored.cancelledSubs)) {
+    out.cancelledSubs = { ...stored.cancelledSubs };
+  }
+  return out;
 }
 
 export function loadState() {
-  const seed = seedState();
-  const storage = getStorage();
-  if (!storage) return seed;
-  let raw = null;
   try {
-    raw = storage.getItem(STORAGE_KEY);
-  } catch (_e) {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      const seed = seedState();
+      saveState(seed);
+      return seed;
+    }
+    const parsed = JSON.parse(raw);
+    const state = mergeState(parsed);
+    saveState(state);
+    return state;
+  } catch (err) {
+    const seed = seedState();
+    try { saveState(seed); } catch (e) { /* storage unavailable */ }
     return seed;
   }
-  if (!raw) {
-    saveState(seed);
-    return seed;
-  }
-  let parsed = null;
+}
+
+export function saveState(state) {
   try {
-    parsed = JSON.parse(raw);
-  } catch (_e) {
-    saveState(seed);
-    return seed;
-  }
-  if (!isPlainObject(parsed)) {
-    saveState(seed);
-    return seed;
-  }
-  const state = seed;
-  if (Array.isArray(parsed.transactions) && parsed.transactions.length > 0 && parsed.transactions.every(validTransaction)) {
-    state.transactions = clone(parsed.transactions);
-  }
-  if (isPlainObject(parsed.budgets)) {
-    for (const cat of CATEGORIES) {
-      const v = parsed.budgets[cat.id];
-      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) state.budgets[cat.id] = Math.round(v);
-    }
-  }
-  if (isPlainObject(parsed.paidBills)) {
-    state.paidBills = clone(parsed.paidBills);
-  }
-  if (isPlainObject(parsed.goalExtra)) {
-    const extra = {};
-    for (const [k, v] of Object.entries(parsed.goalExtra)) {
-      if (typeof v === 'number' && Number.isFinite(v) && v > 0) extra[k] = v;
-    }
-    state.goalExtra = extra;
-  }
-  if (Array.isArray(parsed.debts) && parsed.debts.every(validDebt)) {
-    state.debts = clone(parsed.debts);
-  }
-  if (typeof parsed.month === 'string' && /^\d{4}-\d{2}$/.test(parsed.month)) {
-    state.month = parsed.month;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch (err) {
+    // Storage full or unavailable — state still returned unchanged.
   }
   return state;
 }
 
-export function saveState(state) {
-  const storage = getStorage();
-  if (storage) {
-    try {
-      storage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch (_e) {
-      // Storage full / unavailable: state is still returned unchanged.
-    }
-  }
-  return state;
-}
+// ---------------------------------------------------------------------------
+// Transactions
 
 export function nextTransactionId(state) {
   let max = 0;
   for (const tx of state.transactions || []) {
-    if (!tx || typeof tx.id !== 'string') continue;
-    if (!tx.id.startsWith('e')) continue;
-    const n = parseInt(tx.id.slice(1), 10);
-    if (Number.isFinite(n) && n > max) max = n;
+    const num = parseInt(String(tx.id).replace(/^\D+/, ''), 10);
+    if (Number.isFinite(num) && num > max) max = num;
   }
   return 'e' + String(max + 1).padStart(3, '0');
 }
 
-function nextIncomeId(state) {
-  let max = 0;
-  for (const tx of state.transactions || []) {
-    if (!tx || typeof tx.id !== 'string') continue;
-    if (!tx.id.startsWith('t')) continue;
-    const n = parseInt(tx.id.slice(1), 10);
-    if (Number.isFinite(n) && n > max) max = n;
-  }
-  return 't' + String(max + 1).padStart(3, '0');
-}
-
-function nextDebtId(state) {
-  let max = 0;
-  for (const d of state.debts || []) {
-    if (!d || typeof d.id !== 'string') continue;
-    const n = parseInt(d.id.replace(/^\D+/, ''), 10);
-    if (Number.isFinite(n) && n > max) max = n;
-  }
-  return 'd' + String(max + 1).padStart(2, '0');
-}
-
 export function addTransaction(state, tx) {
-  const next = clone(state);
-  const row = clone(tx || {});
-  if (!row.id) {
-    row.id = row.type === 'income' ? nextIncomeId(state) : nextTransactionId(state);
-  }
-  if (typeof row.amount === 'string') row.amount = Number(row.amount);
-  next.transactions = [...next.transactions, row];
+  const entry = { ...tx, id: tx.id || nextTransactionId(state) };
+  const next = { ...state, transactions: [...state.transactions, entry] };
   return saveState(next);
 }
 
 export function updateTransaction(state, id, patch) {
-  const next = clone(state);
-  next.transactions = next.transactions.map((tx) => (tx.id === id ? { ...tx, ...clone(patch || {}), id } : tx));
+  const next = {
+    ...state,
+    transactions: state.transactions.map((tx) =>
+      (tx.id === id ? { ...tx, ...patch, id: tx.id } : tx),
+    ),
+  };
   return saveState(next);
 }
 
 export function deleteTransaction(state, id) {
-  const next = clone(state);
-  next.transactions = next.transactions.filter((tx) => tx.id !== id);
+  const next = {
+    ...state,
+    transactions: state.transactions.filter((tx) => tx.id !== id),
+  };
   return saveState(next);
 }
+
+// ---------------------------------------------------------------------------
+// Budgets
 
 export function setBudget(state, categoryId, amount) {
-  const next = clone(state);
-  const v = Math.max(0, Math.round(Number(amount) || 0));
-  next.budgets = { ...next.budgets, [categoryId]: v };
+  const dollars = Math.max(0, Math.floor(Number(amount) || 0));
+  const next = {
+    ...state,
+    budgets: { ...state.budgets, [categoryId]: dollars },
+  };
   return saveState(next);
 }
 
+// ---------------------------------------------------------------------------
+// Bills
+
 export function toggleBillPaid(state, billId, monthKey) {
-  const next = clone(state);
   const key = billId + '|' + monthKey;
-  if (next.paidBills[key]) delete next.paidBills[key];
-  else next.paidBills[key] = true;
-  return saveState(next);
+  const paidBills = { ...state.paidBills };
+  if (paidBills[key]) delete paidBills[key];
+  else paidBills[key] = true;
+  return saveState({ ...state, paidBills });
 }
 
 export function isBillPaid(state, billId, monthKey) {
-  return Boolean(state.paidBills && state.paidBills[billId + '|' + monthKey]);
+  return !!(state.paidBills && state.paidBills[billId + '|' + monthKey]);
 }
 
+// ---------------------------------------------------------------------------
+// Goals
+
 export function addContribution(state, goalId, amount) {
-  const v = Number(amount) || 0;
-  if (v <= 0) return state;
-  const next = clone(state);
-  next.goalExtra = { ...next.goalExtra };
-  next.goalExtra[goalId] = Math.round(((Number(next.goalExtra[goalId]) || 0) + v) * 100) / 100;
-  return saveState(next);
+  const value = Number(amount) || 0;
+  if (value <= 0) return state;
+  const goalExtra = { ...state.goalExtra };
+  goalExtra[goalId] = (goalExtra[goalId] || 0) + value;
+  return saveState({ ...state, goalExtra });
 }
 
 export function goalSaved(state, goal) {
-  const extra = (state.goalExtra && Number(state.goalExtra[goal.id])) || 0;
-  return Math.round(((Number(goal.saved) || 0) + extra) * 100) / 100;
+  return (Number(goal.saved) || 0) + ((state.goalExtra && state.goalExtra[goal.id]) || 0);
 }
 
+// ---------------------------------------------------------------------------
+// Subscriptions (round 3)
+
+export function toggleSubscription(state, subId) {
+  const cancelledSubs = { ...(state.cancelledSubs || {}) };
+  if (cancelledSubs[subId]) delete cancelledSubs[subId];
+  else cancelledSubs[subId] = true;
+  return saveState({ ...state, cancelledSubs });
+}
+
+// ---------------------------------------------------------------------------
+// Month
+
 export function setMonth(state, monthKey) {
-  const next = clone(state);
-  next.month = monthKey;
-  return saveState(next);
+  return saveState({ ...state, month: monthKey });
 }
 
 export function resetState() {
@@ -229,106 +229,97 @@ export function resetState() {
 }
 
 export function monthKeyOf(dateStr) {
-  if (typeof dateStr === 'string' && /^\d{4}-\d{2}/.test(dateStr)) return dateStr.slice(0, 7);
-  return CURRENT_MONTH;
+  return String(dateStr).slice(0, 7);
+}
+
+// ---------------------------------------------------------------------------
+// Debts
+
+function nextDebtId(state) {
+  let max = 0;
+  for (const d of state.debts || []) {
+    const num = parseInt(String(d.id).replace(/^\D+/, ''), 10);
+    if (Number.isFinite(num) && num > max) max = num;
+  }
+  return 'd' + String(max + 1).padStart(2, '0');
 }
 
 export function addDebt(state, debt) {
-  const next = clone(state);
-  const row = clone(debt || {});
-  if (!row.id) row.id = nextDebtId(state);
-  row.name = String(row.name || 'Debt');
-  row.balance = Math.max(0, Number(row.balance) || 0);
-  row.apr = Math.max(0, Number(row.apr) || 0);
-  row.minimum = Math.max(0, Number(row.minimum) || 0);
-  next.debts = [...(next.debts || []), row];
+  const entry = { ...debt, id: debt.id || nextDebtId(state) };
+  const next = { ...state, debts: [...state.debts, entry] };
   return saveState(next);
 }
 
 export function updateDebt(state, id, patch) {
-  const next = clone(state);
-  next.debts = (next.debts || []).map((d) => {
-    if (d.id !== id) return d;
-    const merged = { ...d, ...clone(patch || {}), id };
-    if (merged.balance !== undefined) merged.balance = Math.max(0, Number(merged.balance) || 0);
-    if (merged.apr !== undefined) merged.apr = Math.max(0, Number(merged.apr) || 0);
-    if (merged.minimum !== undefined) merged.minimum = Math.max(0, Number(merged.minimum) || 0);
-    return merged;
-  });
+  const next = {
+    ...state,
+    debts: state.debts.map((d) =>
+      (d.id === id ? { ...d, ...patch, id: d.id } : d),
+    ),
+  };
   return saveState(next);
 }
 
 export function deleteDebt(state, id) {
-  const next = clone(state);
-  next.debts = (next.debts || []).filter((d) => d.id !== id);
+  const next = { ...state, debts: state.debts.filter((d) => d.id !== id) };
   return saveState(next);
 }
 
+// ---------------------------------------------------------------------------
+// Export / import
+
 export function exportLedger(state) {
-  return JSON.stringify(
-    {
-      version: 2,
-      exportedAt: new Date().toISOString(),
-      transactions: state.transactions,
-      budgets: state.budgets,
-      paidBills: state.paidBills,
-      goalExtra: state.goalExtra,
-      debts: state.debts,
-      month: state.month,
-    },
-    null,
-    2,
-  );
+  return JSON.stringify({
+    version: 3,
+    exportedAt: new Date().toISOString(),
+    transactions: state.transactions,
+    budgets: state.budgets,
+    paidBills: state.paidBills,
+    goalExtra: state.goalExtra,
+    debts: state.debts,
+    month: state.month,
+    cancelledSubs: state.cancelledSubs || {},
+  });
 }
 
 export function importLedger(jsonText) {
   try {
-    let parsed;
-    try {
-      parsed = JSON.parse(jsonText);
-    } catch (_e) {
-      return { ok: false, error: 'Not valid JSON.' };
+    const parsed = JSON.parse(jsonText);
+    if (!isPlainObject(parsed)) {
+      return { ok: false, error: 'Not a ledger file: expected a JSON object.' };
     }
-    if (!isPlainObject(parsed)) return { ok: false, error: 'Ledger must be a JSON object.' };
-    if (!Array.isArray(parsed.transactions)) return { ok: false, error: 'Ledger is missing a transactions array.' };
-    for (const tx of parsed.transactions) {
-      if (!validTransaction(tx)) {
-        return { ok: false, error: 'A transaction is missing date, type, category or a numeric amount.' };
-      }
+    if (parsed.version !== 2 && parsed.version !== 3) {
+      return { ok: false, error: 'Unsupported ledger version: expected 2 or 3.' };
     }
-    if (parsed.budgets !== undefined && !isPlainObject(parsed.budgets)) {
-      return { ok: false, error: 'Budgets must be an object.' };
+    if (!Array.isArray(parsed.transactions) || !parsed.transactions.every(validTransaction)) {
+      return { ok: false, error: 'Invalid transactions: each needs date, type, category and amount.' };
+    }
+    if (!validBudgets(parsed.budgets)) {
+      return { ok: false, error: 'Invalid budgets: expected an object of whole-dollar amounts.' };
     }
     if (parsed.debts !== undefined) {
-      if (!Array.isArray(parsed.debts)) return { ok: false, error: 'Debts must be an array.' };
-      for (const d of parsed.debts) {
-        if (!validDebt(d)) {
-          return { ok: false, error: 'A debt is missing a name or a numeric balance, APR or minimum (all >= 0).' };
-        }
+      if (!Array.isArray(parsed.debts) || !parsed.debts.every(validDebt)) {
+        return { ok: false, error: 'Invalid debts: each needs name, balance, apr and minimum (numbers ≥ 0).' };
       }
+    }
+    if (parsed.cancelledSubs !== undefined && !isPlainObject(parsed.cancelledSubs)) {
+      return { ok: false, error: 'Invalid cancelledSubs: expected an object.' };
     }
     const seed = seedState();
-    const state = seed;
-    state.transactions = clone(parsed.transactions);
-    if (isPlainObject(parsed.budgets)) {
-      for (const cat of CATEGORIES) {
-        const v = parsed.budgets[cat.id];
-        if (typeof v === 'number' && Number.isFinite(v) && v >= 0) state.budgets[cat.id] = Math.round(v);
-      }
-    }
-    if (isPlainObject(parsed.paidBills)) state.paidBills = clone(parsed.paidBills);
-    if (isPlainObject(parsed.goalExtra)) {
-      const extra = {};
-      for (const [k, v] of Object.entries(parsed.goalExtra)) {
-        if (typeof v === 'number' && Number.isFinite(v) && v > 0) extra[k] = v;
-      }
-      state.goalExtra = extra;
-    }
-    if (Array.isArray(parsed.debts) && parsed.debts.length > 0) state.debts = clone(parsed.debts);
-    if (typeof parsed.month === 'string' && /^\d{4}-\d{2}$/.test(parsed.month)) state.month = parsed.month;
+    const state = {
+      transactions: parsed.transactions.map(cloneTx),
+      budgets: { ...seed.budgets, ...parsed.budgets },
+      paidBills: isPlainObject(parsed.paidBills) ? { ...parsed.paidBills } : seed.paidBills,
+      goalExtra: isPlainObject(parsed.goalExtra) ? { ...parsed.goalExtra } : seed.goalExtra,
+      debts: parsed.debts !== undefined ? parsed.debts.map(cloneDebt) : seed.debts,
+      month: (typeof parsed.month === 'string' && /^\d{4}-\d{2}$/.test(parsed.month))
+        ? parsed.month
+        : seed.month,
+      cancelledSubs: isPlainObject(parsed.cancelledSubs) ? { ...parsed.cancelledSubs } : {},
+    };
     saveState(state);
     return { ok: true, state };
-  } catch (e) {
-    return { ok: false, error: 'Could not import ledger: ' + (e && e.message ? e.message : 'unknown error') };
+  } catch (err) {
+    return { ok: false, error: 'Could not read that file: ' + (err && err.message ? err.message : 'invalid JSON') };
   }
 }
