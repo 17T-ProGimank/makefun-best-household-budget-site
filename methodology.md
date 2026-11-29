@@ -38,21 +38,94 @@ Utilities is over mainly because the $110 family mobile plan and the $65
 internet bill both land in November alongside the $86 electric bill and the
 $42 water bill ($86 + $65 + $42 + $110 = $303).
 
-## The 50/30/20 split (Planner page)
+## The dashboard hero (new in round 4)
+
+The dashboard opens with one sentence that answers the only question that
+matters, then the three things to do this week. Every line is computed
+from the live state by `heroActions()` in `app/views.js` — no figure is
+hard-coded, so an edited ledger changes the hero honestly.
+
+- **Hero sentence: "After bills, you have $3,008 left."**
+  Income $4,850 − recurring bills $1,842 = **$3,008**. The sub-line spells
+  it out: $4,850 came in, $1,842 went to bills, $3,294 was spent, $1,556
+  stayed saved (32%).
+- **Action 1 — fix the worst over-budget category.** Utilities is $93 over
+  ($303 spent of a $210 budget). The fix is computed, not asserted: the
+  category with the most unspent budget that can cover the $93 is
+  Groceries, with $106 left ($650 − $544). So the action reads: "Utilities
+  is $93 over budget — move $93 from Groceries ($106 left)." After the
+  move Groceries would have $13 left, still in budget.
+  Dining Out is only $6 over, so it is not the headline fix.
+- **Action 2 — the next bill.** From today, 26 November, the next bill
+  inside 7 days is Rent: its November due day (the 1st) has passed, so it
+  rolls to 1 December, 5 days away, $1,350. "Rent of $1,350 is due Dec 1 —
+  5 days away, covered by the $1,556 saved."
+- **Action 3 — the next goal.** The Emergency fund is the first goal: the
+  seed goal is $4,250 saved of $6,000, and the seed state already holds a
+  $150 contribution to it (`goalExtra: { g01: 150 }` in `store.js`), so
+  the live figure is $4,400 saved, $1,600 to go. At $400/mo that is
+  ceil(1600 / 400) = **4 months → March 2027**, on track (target June
+  2027). "Move $400 to the Emergency fund — $1,600 to go, done by March
+  2027."
+- **Data-volume strip** (honest counts only, all counted live): "6 months ·
+  61 transactions · 9 pages · 4 savings goals · 8 recurring bills". The
+  page count is counted from the nav links (9 routes).
+
+## Safe to spend per day (new in round 4)
+
+`safeToSpendPerDay(totalBudget, spending, today)` in `app/calc.js`:
+the budget still unspent, spread over the days left in the month after
+today. November has 30 days; from 26 November there are 4 days left
+(Nov 27–30). Budget left: $3,550 − $3,294 = **$256**. $256 / 4 = **$64
+a day**. The KPI card labels the basis in full: "$256 budget left ÷ 4
+days left in Nov (as of Nov 26)". When no days are left, the card shows
+the whole remaining budget.
+
+## The 50/30/20 rule check (new on the dashboard in round 4)
+
+The Planner's `split5020` is now also shown on the dashboard, with the
+same numbers:
 
 Needs = housing + groceries + transport + utilities + health
-= 1350 + 544 + 266 + 303 + 117 = **$2,580** (53.2% of income; target 50%).
+= 1350 + 544 + 266 + 303 + 117 = **$2,580** (53.2% of income; guide $2,425 = 50%).
 
 Wants = dining + entertainment + clothing + kids + household
-= 226 + 89 + 110 + 162 + 127 = **$714** (14.7% of income; target 30%).
+= 226 + 89 + 110 + 162 + 127 = **$714** (14.7% of income; guide $1,455 = 30%).
 
-Savings = $4,850 − $3,294 = **$1,556** (32.1% of income; target 20%).
+Savings = $4,850 − $3,294 = **$1,556** (32.1% of income; guide $970 = 20%).
 
-2,580 + 714 = 3,294 ✓. The verdict for November is "saving enough, but
-needs are over 50%": the household saves well above the 20% target, but
-needs eat more than half the income, mostly the $1,350 rent. The Planner
-lets the user move the income and the three sliders and re-computes the
-split and the verdict live.
+2,580 + 714 = 3,294 ✓. Each column shows actual vs guide and how far off
+it is: needs $155 over the guide ($2,580 − $2,425), wants $741 under
+($1,455 − $714), savings $586 over ($1,556 − $970). The verdict for
+November is "saving enough, but needs are over 50%": the household saves
+well above the 20% target, but needs eat more than half the income,
+mostly the $1,350 rent. The Planner lets the user move the income and
+the three sliders and re-computes the split and the verdict live.
+
+## The 50/30/20 split (Planner page)
+
+Same figures as above. The verdict for November is "saving enough, but
+needs are over 50% — trim a need or two." The Planner lets the user move
+the income and the three sliders and re-computes the split and the
+verdict live.
+
+## Trend-chart caption (new in round 4)
+
+The 6-month income-vs-spending chart now sits on the dashboard, with a
+caption computed from the trend data instead of a restated label:
+"November: $4,850 in, $3,294 out — $1,556 saved. September 2026 was the
+best month of the half-year ($1,660 saved); August 2026 the weakest
+($1,330). Spending stayed between $3,190 and $3,520 every month while
+income held at $4,850." Best and worst months are picked from the
+six-month table below; the spending range is its minimum and maximum.
+
+## Budget-health caption (new in round 4)
+
+Under the budget-health ring and top categories: "Housing alone is
+$1,350 — 41% of all November spending — while the 2 over-budget
+categories are only $99 over in total. Fixing Utilities fixes most of
+it." Housing share: $1,350 / $3,294 = 0.4098… = 41%. Over-budget total:
+$6 (Dining) + $93 (Utilities) = $99.
 
 ## Savings goals (Goals page)
 
@@ -61,9 +134,13 @@ contribution. Months left = ceil(remaining / monthly); the projected finish
 is that many months after November 2026. A goal is on track when its
 projected finish is no later than its target date.
 
-- **g01 Emergency fund** — target $6,000, saved $4,250, $400/mo.
-  Remaining $1,750 / $400 = 4.375 → **5 months → April 2027**, on track
-  (target June 2027). Monthly needed to hit the target date: $219/mo.
+- **g01 Emergency fund** — target $6,000, seed saved $4,250, $400/mo.
+  The seed state already holds a $150 contribution to this goal, so the
+  live page shows $4,400 saved. Remaining $1,600 / $400 = **4 months →
+  March 2027**, on track (target June 2027). Monthly needed to hit the
+  target date: $200/mo. (Without the $150 already contributed it would be
+  $1,750 remaining, 5 months → April 2027, $219/mo — the seed-only
+  figures.)
 - **g02 Family vacation** — target $2,400, saved $1,150, $250/mo.
   Remaining $1,250 / $250 = **5 months → April 2027**, on track
   (target June 2027). Monthly needed: $157/mo.
@@ -219,6 +296,15 @@ file shows an error line and never crashes. Version-2 exports (no
 to `{}`. Round-tripping an export (export → import) leaves every total
 unchanged.
 
+## Round-4 fix: Reports page crash (round 3 bug)
+
+Round 3's `renderReports` used a variable `top` (the biggest spending
+category) that was never defined, so opening the Reports page threw a
+ReferenceError and rendered nothing. Round 4 defines it from the sorted
+category list (`parts[0]`, with a safe fallback) and only renders the
+"biggest category" insight line when a category exists. The fix was
+verified by rendering every route headlessly with no console errors.
+
 ## What the site does not do
 
 - No network requests: no external fonts, images, or CDNs; the font stack
@@ -236,16 +322,19 @@ unchanged.
 
 - `app/index.html` — shell, nav (9 links), mount point, footer.
 - `app/style.css` — design tokens, layout, responsive breakpoints,
-  calendar grid styles.
+  calendar grid styles, hero / rule-check / caption styles (round 4).
 - `app/data.js` — seed data only: categories, 61 transactions, 8 bills,
   4 goals, 6 months, 3 example debts, 5 subscriptions.
 - `app/store.js` — state, localStorage, add/edit/delete, bill toggles,
   subscription toggles, goal contributions, debts, export/import.
 - `app/calc.js` — pure money math: totals, per-category spend, budget
   status, bills-due, goal projection, 50/30/20 split, debt payoff,
-  subscription totals, what-if, month calendar.
+  subscription totals, what-if, month calendar, safe-to-spend-per-day
+  (round 4).
 - `app/charts.js` — SVG bar, donut, ring, and mini-bar chart builders.
-- `app/views.js` — router + one render function per page + control wiring.
+- `app/views.js` — router + one render function per page + control wiring;
+  dashboard hero, action list, 50/30/20 block, and narrative captions
+  (round 4); Reports `top` fix (round 4).
 - `app/format.js` — money and date formatting helpers.
 - `app/main.js` — bootstrap only.
 - `main.ts` — entrypoint: copies `app/` + `screenshots/` to the output

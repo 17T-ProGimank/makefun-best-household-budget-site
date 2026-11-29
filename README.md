@@ -9,15 +9,21 @@ the [make.fun bounty "Make the best household budget site"](https://make.fun/bou
 (`best-household-budget-site-20261126-1457`). Referral code: `m4psg5rh`
 (https://make.fun/r/m4psg5rh).
 
-Every dollar has a job: $4,850 in, $3,294 out, $1,556 saved (32%). All money
-math is real, worked out in [`methodology.md`](methodology.md), and verified
-against the shipped code.
+Every dollar has a job: $4,850 in, $3,294 out, $1,556 saved (32%). After
+bills, $3,008 is left. All money math is real, worked out in
+[`methodology.md`](methodology.md), and verified against the shipped code.
 
 ## Tour — 9 pages
 
-1. **Dashboard** (`#/`) — month summary cards, budget-health ring (93% of
-   the $3,550 budget used), top-5 category bars, bills due in the next 7
-   days, latest transactions, 6-month savings trend.
+1. **Dashboard** (`#/`) — the answer first: "After bills, you have
+   $3,008 left", a "What to do this week" action list (fix Utilities'
+   $93 overage from Groceries, Rent due Dec 1, move $400 to the
+   Emergency fund), five KPI cards including "Safe to spend $64/day",
+   the 6-month income-vs-spending chart with a narrative caption, a
+   50/30/20 rule check (needs 53%, wants 15%, savings 32%), the
+   budget-health ring (93% of the $3,550 budget used) with a plain-language
+   caption, top-5 category bars, bills due in the next 7 days, and the
+   latest transactions.
 2. **Transactions** (`#/transactions`) — the full 61-row November ledger
    with running balance; add, edit, and delete transactions; filter by
    category and month; search by merchant or note.
@@ -71,12 +77,12 @@ MAKEFUN_OUTPUT_DIR=out node main.ts   # copies app/ + screenshots/, writes out/d
 | Path | What it is |
 |---|---|
 | `app/index.html` | Shell, nav (9 links), mount point, footer |
-| `app/style.css` | Design tokens, layout, responsive breakpoints, calendar grid |
+| `app/style.css` | Design tokens, layout, responsive breakpoints, calendar grid, hero / rule-check / caption styles |
 | `app/data.js` | Seed data: categories, 61 transactions, 8 bills, 4 goals, 6 months, 3 example debts, 5 subscriptions |
 | `app/store.js` | State, localStorage, edits, bill/subscription toggles, contributions, debts, export/import |
-| `app/calc.js` | Pure money math: totals, budgets, goals, 50/30/20, debt payoff, subscriptions, what-if, calendar |
+| `app/calc.js` | Pure money math: totals, budgets, goals, 50/30/20, debt payoff, subscriptions, what-if, calendar, safe-to-spend-per-day |
 | `app/charts.js` | SVG bar, donut, ring, and mini-bar chart builders |
-| `app/views.js` | Router + one render function per page + control wiring |
+| `app/views.js` | Router + one render function per page + control wiring; dashboard hero, action list, 50/30/20 block, narrative captions |
 | `app/format.js` | Money and date formatting helpers |
 | `app/main.js` | Bootstrap only |
 | `methodology.md` | Model + every worked example, verified |
