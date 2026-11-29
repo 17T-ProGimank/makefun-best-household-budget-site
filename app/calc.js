@@ -414,3 +414,22 @@ export function monthCalendar(year, month) {
   }
   return weeks;
 }
+
+// ---------------------------------------------------------------------------
+// Round-4 additions
+
+// safeToSpendPerDay: the budget still unspent, spread over the days left in
+// the month after `today` ('YYYY-MM-DD'). Days left counts the days after
+// today, not today itself: on 2026-11-26 November has 30 days, so 4 days
+// are left (Nov 27–30). With $256 of budget left that is $64 a day.
+// When no days are left, perDay is the whole remaining budget.
+export function safeToSpendPerDay(totalBudget, spending, today) {
+  const parts = String(today).split('-').map(Number);
+  const year = parts[0];
+  const month = parts[1];
+  const day = parts[2];
+  const daysLeft = daysInMonth(year, month) - day;
+  const remaining = round2((Number(totalBudget) || 0) - (Number(spending) || 0));
+  if (daysLeft <= 0) return { remaining, daysLeft: 0, perDay: remaining };
+  return { remaining, daysLeft, perDay: round2(remaining / daysLeft) };
+}

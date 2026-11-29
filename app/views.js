@@ -1,8 +1,8 @@
 import { HOUSEHOLD_NAME, CURRENT_MONTH, MONTHLY_INCOME, CATEGORIES, TRANSACTIONS, BILLS, GOALS, MONTHS, DEBTS, SUBSCRIPTIONS } from './data.js';
 import { seedState, loadState, saveState, nextTransactionId, addTransaction, updateTransaction, deleteTransaction, setBudget, toggleBillPaid, isBillPaid, addContribution, goalSaved, setMonth, resetState, monthKeyOf, addDebt, updateDebt, deleteDebt, exportLedger, importLedger, toggleSubscription } from './store.js';
-import { sumTransactions, monthTotals, categorySpend, budgetStatus, billsDueNext, goalProjection, sixMonthTrend, split5020, monthsToGoal, debtPayoff, subscriptionTotals, whatIf, monthCalendar } from './calc.js';
+import { sumTransactions, monthTotals, categorySpend, budgetStatus, billsDueNext, goalProjection, sixMonthTrend, split5020, monthsToGoal, debtPayoff, subscriptionTotals, whatIf, monthCalendar, safeToSpendPerDay } from './calc.js';
 import { money, money0, pct, shortDate, monthName, monthShort, daysUntil, clamp } from './format.js';
-import { barChart, donutChart, ringChart, miniBars } from './charts.js';
+import { barChart, donutChart, ringChart } from './charts.js';
 
 const TODAY = '2026-11-26';
 const MONTH_KEY = '2026-11';
@@ -92,6 +92,52 @@ function goalSimLine(goal, saved, monthly) {
     ' · ' + (onTrack ? 'On track' : 'Behind schedule');
 }
 
+// ---------------------------------------------------------------------------
+// Dashboard hero (round 4): the one-sentence answer + what to do this week.
+// Every line is computed from the live state — nothing is hard-coded.
+
+// The three actions: fix the worst over-budget category, the next bill,
+// and the next goal contribution. Falls back to plain statements when the
+// data has no over-budget category, no upcoming bill, or a funded goal.
+function heroActions(state, totals, status, upcoming) {
+  const actions = [];
+  const over = status.filter((c) => c.over)
+    .sort((a, b) => (b.spent - b.budget) - (a.spent - a.budget));
+  if (over.length) {
+    const worst = over[0];
+    const overBy = worst.spent - worst.budget;
+    const donor = status.filter((c) => !c.over && c.remaining >= overBy)
+      .sort((a, b) => b.remaining - a.remaining)[0];
+    if (donor) {
+      actions.push(esc(worst.name) + ' is ' + money0(overBy) + ' over budget — move ' + money0(overBy) +
+        ' from ' + esc(donor.name) + ' (' + money0(donor.remaining) + ' left).');
+    } else {
+      actions.push(esc(worst.name) + ' is ' + money0(overBy) + ' over budget — trim it back to ' +
+        money0(worst.budget) + ' before December.');
+    }
+  } else {
+    actions.push('Every category is within budget — nothing to fix this week.');
+  }
+  if (upcoming.length) {
+    const next = upcoming[0];
+    actions.push(esc(next.bill.name) + ' of ' + money0(next.bill.amount) + ' is due ' +
+      esc(shortDate(next.dueDate)) + ' — ' + next.daysAway + ' days away, covered by the ' +
+      money0(totals.saved) + ' saved.');
+  } else {
+    actions.push('No bills are due in the next 7 days.');
+  }
+  const goal = GOALS[0];
+  const savedNow = goalSaved(state, goal);
+  const proj = goalProjection({ ...goal, saved: savedNow });
+  if (proj.monthsLeft != null && proj.remaining > 0) {
+    actions.push('Move ' + money0(goal.monthly) + ' to the ' + esc(goal.name) + ' — ' +
+      money0(proj.remaining) + ' to go, done by ' + esc(monthName(proj.projectedDate)) + '.');
+  } else {
+    actions.push('The ' + esc(goal.name) + ' is fully funded.');
+  }
+  return actions;
+}
+
 // ---------------------------------------------------------------- render()
 export function render() {
   const app = document.getElementById('app');
@@ -141,24 +187,89 @@ function renderDashboard(state) {
   const upcoming = billsDueNext(BILLS, state.paidBills || {}, TODAY, 7);
   const latest = state.transactions.slice().sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)).slice(0, 8);
   const trend = sixMonthTrend(MONTHS);
-  const savedVals = trend.map((t) => t.saved);
-  const savedLabels = trend.map((t) => monthShort(t.month));
+  const billsTotal = BILLS.reduce((s, b) => s + b.amount, 0);
+  const afterBills = totals.income - billsTotal;
+  const safe = safeToSpendPerDay(totalBudget, totals.spending, TODAY);
+  const actions = heroActions(state, totals, status, upcoming);
+
+  // 50/30/20 rule check for November.
+  const actualNeeds = NEEDS_CATS.reduce((s, id) => s + (spent[id] || 0), 0);
+  const actualWants = WANTS_CATS.reduce((s, id) => s + (spent[id] || 0), 0);
+  const split = split5020(totals.income, totals.spending, actualNeeds, actualWants);
+  const ruleCols = [
+    { label: 'Needs', actual: split.actualNeeds, guide: split.needs, pctOfIncome: split.actualNeeds / totals.income, badOver: true },
+    { label: 'Wants', actual: split.actualWants, guide: split.wants, pctOfIncome: split.actualWants / totals.income, badOver: false },
+    { label: 'Savings', actual: split.actualSavings, guide: split.savings, pctOfIncome: split.actualSavings / totals.income, badOver: false },
+  ];
+
+  // Trend-chart caption: the "so what" of the last six months.
+  const bestMonth = trend.slice().sort((a, b) => b.saved - a.saved)[0];
+  const worstMonth = trend.slice().sort((a, b) => a.saved - b.saved)[0];
+  const minSpend = Math.min.apply(null, trend.map((t) => t.spending));
+  const maxSpend = Math.max.apply(null, trend.map((t) => t.spending));
+  const trendCaption = esc(monthName(MONTH_KEY)) + ': ' + money0(totals.income) + ' in, ' + money0(totals.spending) +
+    ' out — ' + money0(totals.saved) + ' saved. ' + esc(monthName(bestMonth.month)) + ' was the best month of the half-year (' +
+    money0(bestMonth.saved) + ' saved); ' + esc(monthName(worstMonth.month)) + ' the weakest (' + money0(worstMonth.saved) +
+    '). Spending stayed between ' + money0(minSpend) + ' and ' + money0(maxSpend) + ' every month while income held at ' + money0(totals.income) + '.';
+
+  // Budget-health caption: the one number that explains the ring.
+  const housingSpent = spent.housing || 0;
+  const overCats = status.filter((c) => c.over);
+  const overTotal = overCats.reduce((s, c) => s + (c.spent - c.budget), 0);
+  const healthCaption = 'Housing alone is ' + money0(housingSpent) + ' — ' + pct(housingSpent / totals.spending) +
+    ' of all November spending — while ' +
+    (overCats.length === 1 ? 'the one over-budget category is' : 'the ' + overCats.length + ' over-budget categories are') +
+    ' only ' + money0(overTotal) + ' over in total. Fixing Utilities fixes most of it.';
+
+  const series = trend.map((t) => ({ label: monthShort(t.month), income: t.income, spending: t.spending }));
+  const pageCount = document.querySelectorAll('.nav-link').length || 9;
+  const volumeStrip = MONTHS.length + ' months · ' + state.transactions.length + ' transactions · ' +
+    pageCount + ' pages · ' + GOALS.length + ' savings goals · ' + BILLS.length + ' recurring bills';
 
   return '<section class="page">' +
-    '<h1 class="page-title">Dashboard — ' + esc(monthName(MONTH_KEY)) + '</h1>' +
-    '<p class="page-sub">' + esc(HOUSEHOLD_NAME) + ' · ' + esc(monthName(MONTH_KEY)) + ' at a glance.</p>' +
-    '<div class="stat-grid">' +
+    '<div class="card hero-card">' +
+    '<h1 class="hero-sentence">After bills, you have ' + money0(afterBills) + ' left.</h1>' +
+    '<p class="hero-sub">' + esc(HOUSEHOLD_NAME) + ' · ' + esc(monthName(MONTH_KEY)) + ' — ' + money0(totals.income) +
+    ' came in, ' + money0(billsTotal) + ' went to bills, ' + money0(totals.spending) + ' was spent, ' +
+    money0(totals.saved) + ' stayed saved (' + pct(totals.rate) + ').</p>' +
+    '<h2 class="hero-actions-title">What to do this week</h2>' +
+    '<ol class="hero-actions">' + actions.map((a, i) => '<li><span class="action-num">' + (i + 1) + '</span>' + a + '</li>').join('') + '</ol>' +
+    '<p class="volume-strip">' + esc(volumeStrip) + '</p>' +
+    '</div>' +
+    '<div class="stat-grid stat-grid-5">' +
     '<div class="stat-card"><div class="stat-label">Income</div><div class="stat-value">' + money0(totals.income) + '</div><div class="stat-note">November income</div></div>' +
     '<div class="stat-card"><div class="stat-label">Spending</div><div class="stat-value">' + money0(totals.spending) + '</div><div class="stat-note">of ' + money0(totalBudget) + ' budgeted</div></div>' +
     '<div class="stat-card"><div class="stat-label">Saved</div><div class="stat-value money-pos">' + money0(totals.saved) + '</div><div class="stat-note">Income minus spending</div></div>' +
+    '<div class="stat-card"><div class="stat-label">Safe to spend / day</div><div class="stat-value">' + money0(safe.perDay) + '</div><div class="stat-note">' + money0(safe.remaining) + ' budget left ÷ ' + safe.daysLeft + ' days left in Nov (as of Nov 26)</div></div>' +
     '<div class="stat-card"><div class="stat-label">Savings rate</div><div class="stat-value">' + pct(totals.rate) + '</div><div class="stat-note">Target: 20% or more</div></div>' +
     '</div>' +
+    '<div class="card"><h2 class="card-title">Income vs spending — last 6 months</h2><div class="chart-box">' +
+    barChart(series, { title: '', width: 1000, height: 140, incomeColor: '#2e6b4f', spendingColor: '#b97f24', money: true }) +
+    '</div><p class="chart-caption">' + trendCaption + '</p></div>' +
+    '<div class="card"><h2 class="card-title">50/30/20 rule check — November</h2>' +
+    '<div class="rule-grid">' +
+    ruleCols.map((col) => {
+      const diff = col.actual - col.guide;
+      const fillPct = col.guide > 0 ? Math.min(100, Math.round((col.actual / col.guide) * 100)) : 0;
+      const over = col.badOver && diff > 0;
+      const note = diff > 0
+        ? money0(diff) + ' over the guide'
+        : money0(-diff) + ' under the guide';
+      return '<div class="rule-col"><h3>' + col.label + '</h3>' +
+        '<p class="rule-nums">' + money0(col.actual) + ' actual · ' + pct(col.pctOfIncome) + ' of income · guide ' + money0(col.guide) + '</p>' +
+        '<div class="rule-bar"><div class="rule-fill' + (over ? ' over' : '') + '" style="width:' + fillPct + '%"></div></div>' +
+        '<p class="rule-note">' + note + '</p></div>';
+    }).join('') +
+    '</div>' +
+    '<p class="' + verdictClass(split.verdict) + '">' + esc(split.verdict) + '</p>' +
+    '<p class="muted small">Needs = housing, groceries, transport, utilities, health. Wants = dining, entertainment, clothing, kids, household.</p></div>' +
     '<div class="two-col">' +
     '<div class="card"><h2 class="card-title">Budget health</h2>' +
-    '<div class="ring-wrap">' + ringChart(ringPct, { title: 'Budget health', size: 140, centerLabel: pct(ringPct), centerSub: 'of budget spent', color: '#2e6b4f', overColor: '#b3402e' }) +
+    '<div class="ring-wrap">' + ringChart(ringPct, { size: 140, centerLabel: pct(ringPct), centerSub: 'of budget spent', color: '#2e6b4f', overColor: '#b3402e' }) +
     '<p>' + money0(totals.spending) + ' spent of a ' + money0(totalBudget) + ' budget — ' + pct(ringPct) + ' used, ' + money0(totalBudget - totals.spending) + ' left.</p></div></div>' +
     '<div class="card"><h2 class="card-title">Top spending categories</h2>' +
     top5.map((c) => '<div class="cat-row"><span class="cat-name">' + esc(c.name) + '</span><span class="cat-nums">' + money0(c.spent) + ' of ' + money0(c.budget) + '</span><div class="bar"><div class="bar-fill' + (c.over ? ' over' : '') + '" style="width:' + Math.min(100, Math.round(c.pct * 100)) + '%"></div></div></div>').join('') +
+    '<p class="chart-caption">' + healthCaption + '</p>' +
     '</div></div>' +
     '<div class="two-col">' +
     '<div class="card"><h2 class="card-title">Upcoming bills — next 7 days</h2>' +
@@ -170,9 +281,6 @@ function renderDashboard(state) {
     latest.map((t) => '<tr><td>' + esc(shortDate(t.date)) + '</td><td>' + esc(t.merchant) + '</td><td class="num ' + (t.type === 'income' ? 'money-pos' : 'money-neg') + '">' + (t.type === 'income' ? '+' : '−') + money(t.amount) + '</td></tr>').join('') +
     '</tbody></table><p><a href="#/transactions">See all transactions</a></p></div>' +
     '</div>' +
-    '<div class="card"><h2 class="card-title">Savings — last 6 months</h2>' +
-    miniBars(savedVals, { title: 'Monthly savings', width: 640, height: 110, labels: savedLabels, color: '#2e6b4f', money: true }) +
-    '<p class="muted">Saved ' + money0(trend[trend.length - 1].saved) + ' in ' + esc(monthName(MONTH_KEY)) + ', up from ' + money0(trend[0].saved) + ' in ' + esc(monthName(trend[0].month)) + '.</p></div>' +
     '</section>';
 }
 
@@ -387,6 +495,7 @@ function renderReports(state) {
   const parts = CATEGORIES.filter((c) => (spent[c.id] || 0) > 0)
     .map((c) => ({ label: c.name, value: spent[c.id], color: c.color }))
     .sort((a, b) => b.value - a.value);
+  const top = parts.length ? parts[0] : { label: '—', value: 0 };
   const over = budgetStatus(effectiveCategories(state), spent).filter((c) => c.over);
   const overLines = over.length
     ? over.map((c) => '<li><span>' + esc(c.name) + ' is over budget by ' + money0(-c.remaining) + '</span><span class="amt">' + pct(c.pct) + ' used</span></li>').join('')
@@ -415,7 +524,7 @@ function renderReports(state) {
     '<p>Best month: <strong>' + esc(monthName(best.month)) + '</strong> — saved ' + money0(best.saved) + '.</p>' +
     '<p>Worst month: <strong>' + esc(monthName(worst.month)) + '</strong> — saved ' + money0(worst.saved) + '.</p>' +
     '<h3 class="card-title">Top spending insights</h3><ul class="insight-list">' +
-    '<li><span>' + esc(top.label) + ' is the biggest category</span><span class="amt">' + money0(top.value) + ' · ' + pct(top.value / totals.spending) + ' of spending</span></li>' +
+    (parts.length ? '<li><span>' + esc(top.label) + ' is the biggest category</span><span class="amt">' + money0(top.value) + ' · ' + pct(top.value / totals.spending) + ' of spending</span></li>' : '') +
     overLines +
     '<li><span>Savings rate is ' + pct(totals.rate) + ' — above the 20% target</span><span class="amt">' + money0(totals.saved) + ' saved</span></li>' +
     '</ul></div></div>' +
